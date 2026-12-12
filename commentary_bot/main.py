@@ -13,12 +13,11 @@ import asyncio  # noqa: E402
 import logging  # noqa: E402
 import signal  # noqa: E402
 
-from commentary_bot.branches.hater_central import HaterCentralBranch  # noqa: E402
 from commentary_bot.config import Settings  # noqa: E402
-from commentary_bot.db.state_store import MemoryStateStore  # noqa: E402
+from commentary_bot.db.state_store import build_state_store  # noqa: E402
 from commentary_bot.delivery.telegram import TelegramSender  # noqa: E402
-from commentary_bot.llm.client import GeminiClient  # noqa: E402
-from commentary_bot.personas.loader import load_persona  # noqa: E402
+from commentary_bot.features.registry import build_feature_registry  # noqa: E402
+from commentary_bot.llm.runner import GeminiRunner  # noqa: E402
 from commentary_bot.scheduler.engine import SchedulerEngine  # noqa: E402
 
 logging.basicConfig(
@@ -37,40 +36,35 @@ async def _async_main() -> None:
     settings = Settings.from_env()
     settings.validate_required(require_telegram=True)
 
-    # Pre-flight check persona YAML on startup so bad YAML fails fast on deploy
-    for branch_name, sched in settings.branch_schedules.items():
-        if sched.enabled and branch_name == "hater_central":
-            load_persona("hater_central")
+    features = build_feature_registry()
+    enabled_names = []
+    for name, feat in features.items():
+        pipeline = feat.load_pipeline()
+        if pipeline.schedule.enabled:
+            feat.validate_startup()
+            enabled_names.append(name)
 
-    if settings.has_state_db:
-        logger.warning(
-            "STATE_DATABASE_URL is set, but Phase 1 uses MemoryStateStore (Option A)."
+    state_store = build_state_store(settings.state_database_url)
+    for name, feat in features.items():
+        mem = feat.load_pipeline().memory
+        state_store.configure_feature(
+            name,
+            max_stored_posts=mem.max_stored_posts,
+            store_message_text=mem.store_message_text,
         )
-    state_store = MemoryStateStore()
+    await state_store.ensure_schema()
 
-    llm_client = GeminiClient(
-        api_key=settings.gemini_api_key,
-        api_keys=settings.gemini_api_keys,
-        primary_model=settings.gemini_primary_model,
-        fallback_model=settings.gemini_fallback_model,
-        max_tool_calls=settings.gemini_max_tool_calls,
-        tool_model=settings.gemini_tool_model,
-        fallback_models=settings.gemini_fallback_models,
-        tool_rounds=settings.gemini_tool_rounds,
-    )
+    llm_runner = GeminiRunner(api_keys=settings.gemini_api_keys)
     telegram_sender = TelegramSender(
         bot_token=settings.telegram_bot_token,
         chat_id=settings.telegram_chat_id,
     )
-    branches = {
-        "hater_central": HaterCentralBranch(),
-    }
 
     engine = SchedulerEngine(
         settings=settings,
-        branches=branches,
+        features=features,
         state_store=state_store,
-        llm_client=llm_client,
+        llm_runner=llm_runner,
         telegram_sender=telegram_sender,
     )
 
@@ -83,7 +77,12 @@ async def _async_main() -> None:
             except NotImplementedError:
                 pass
 
-    logger.info("Starting commentary_bot scheduler (Phase 1: Hater Central).")
+    logger.info(
+        "Starting commentary_bot scheduler (enabled=%s, state_store=%s, api_keys=%s).",
+        enabled_names,
+        type(state_store).__name__,
+        list(llm_runner.available_key_ids),
+    )
     try:
         await engine.run_forever()
     except asyncio.CancelledError:

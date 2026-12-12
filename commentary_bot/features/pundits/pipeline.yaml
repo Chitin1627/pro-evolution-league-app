@@ -1,0 +1,51 @@
+# ==============================================================================
+# PUNDITS (Phase 3) — Schedule, Feature Options, and Multi-Turn Debate Pipeline
+# ==============================================================================
+
+# Controls 24/7 automatic posting cadence for Pundits in SchedulerEngine.
+schedule:
+  enabled: false               # Set to true once Phase 3 Pundits feature is enabled
+  posts_per_week_min: 1        # Minimum randomized studio debate posts per 7-day window
+  posts_per_week_max: 3        # Maximum randomized studio debate posts per 7-day window
+  min_gap_hours: 36.0          # Minimum hours enforced between two Pundit panel posts
+
+# Controls how many pundit debates & metadata are retained in StateStore.
+memory:
+  max_stored_posts: 20         # Max recent debates + metadata (targets, angle, format, timestamp) kept in memory
+  recent_posts_in_prompt: 3    # How many recent debate summaries to include in prompt memory
+  recent_post_max_chars: 380   # Max characters kept per recent post snippet inside the prompt
+  store_message_text: true     # true = store debate text + metadata; false = store metadata only
+
+# Feature-specific options read by `features/pundits/feature.py`.
+options:
+  speakers_per_post: 2         # Number of pundit voices debating each topic
+  max_debate_turns: 3          # Number of sequential debate turns (opening -> rebuttal -> closing verdict)
+
+# Named LLM stages for Pundits (`tool` fact-check + `debate` multi-turn panel calls).
+# Waterfall order per stage: Model -> API Key (`key_order`) -> Effort (`efforts`) -> Attempts (`attempts`).
+stages:
+  # Stage 1: Verify standings, H2H, and player splits relevant to active pundit grudges.
+  tool:
+    key_order: [1, 2]          # Try API Key #1 first, then API Key #2
+    attempts: 2                # Total attempts per (model, key, effort)
+    backoff_sec: 2.5           # Base delay in seconds between retries
+    temperature: 0.2           # Low temperature for accurate stat retrieval
+    models:
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]
+      - model: gemini-3.6-flash
+        efforts: [LOW]
+
+  # Stage 2: Multi-turn studio debate transcript & hot-take exchanges.
+  debate:
+    key_order: [1, 2]          # Exhaust listed efforts on API Key #1 before switching to API Key #2
+    attempts: 2                # Total attempts per (model, key, effort)
+    backoff_sec: 3.0           # Base retry delay in seconds
+    temperature: 0.95          # High personality contrast between clashing pundits
+    models:
+      - model: gemini-3.8-flash
+        efforts: [HIGH, MEDIUM, LOW]
+      - model: gemini-3.6-flash
+        efforts: [HIGH, MEDIUM, LOW]
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]

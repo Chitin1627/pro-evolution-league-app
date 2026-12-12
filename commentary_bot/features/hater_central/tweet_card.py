@@ -35,7 +35,7 @@ PADDING_BOTTOM = 38
 AVATAR_SIZE = 88
 EMOJI_TARGET_HEIGHT = 34
 
-_FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+_FONTS_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
 _TWEMOJI_BASE_URL = "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72"
 _EMOJI_SPRITE_CACHE: "OrderedDict[Tuple[str, int], Optional[Image.Image]]" = OrderedDict()
 _EMOJI_CACHE_MAX = 256

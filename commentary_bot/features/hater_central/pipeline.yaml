@@ -1,0 +1,79 @@
+# ==============================================================================
+# HATER CENTRAL — Schedule, Feature Options, and Multi-Stage Model Waterfall
+# ==============================================================================
+
+# Controls 24/7 automatic posting cadence for this feature in SchedulerEngine.
+schedule:
+  enabled: true                # Master switch: true = scheduled in 24/7 loop; false = disabled
+  posts_per_week_min: 7        # Minimum randomized posts per 7-day window
+  posts_per_week_max: 12       # Maximum randomized posts per 7-day window
+  min_gap_hours: 6.0           # Minimum hours enforced between two Hater Central posts
+
+# Controls how many posts & metadata are retained in StateStore and sent to the LLM for anti-repetition.
+memory:
+  max_stored_posts: 30         # Max recent posts + metadata (targets, angle, format, timestamp) kept in memory for this feature
+  recent_posts_in_prompt: 5    # How many recent post texts are injected into the prompt so jokes/openers aren't repeated
+  recent_post_max_chars: 380   # Max characters kept per recent post snippet inside the prompt
+  store_message_text: true     # true = store post text + metadata; false = store metadata only (targets, angle, format)
+
+# Feature-specific execution knobs read by `features/hater_central/feature.py`.
+options:
+  tweet_card_image: true       # Render output as a dark-mode X.com PNG card via Pillow (overridable by .env TWEET_CARD_IMAGE or --text-only)
+  tool_rounds: 2               # Number of Stage 1 researcher tool-calling waves (Wave 1 = breadth, Wave 2 = surgical drill-down)
+  max_tool_calls_per_wave: 5   # Maximum parallel tool executions allowed inside a single researcher wave
+  slander_names_history_limit: 10  # How many recent posts' slander_names are shown to the writer (Option B: prefer fresh, allow callbacks)
+  # Optional per-angle severity multipliers applied before 3-bucket weighted sampling (1.0 = neutral):
+  category_weights:
+    empty_calorie_mvp: 1.15
+    duo_passenger: 1.10
+    blowout_loss: 1.10
+    goal_fest: 1.05
+
+# Named LLM stages executed by `GeminiRunner`.
+# Waterfall traversal order per stage:
+#   Model (top-to-bottom) -> API Key (`key_order`) -> Effort (`efforts`) -> Attempts (`attempts`)
+#
+# Built-in default timeouts per effort when `timeout_sec` is omitted:
+#   OFF/LOW = 30s | MINIMAL = 25s | MEDIUM = 55s | HIGH = 85s | XHIGH = 110s
+#
+# Smart error rules:
+#   - 503 / 500 / network error: retries up to `attempts` (with `backoff_sec * attempt`), then steps down effort
+#   - TimeoutError: skips remaining attempts at that slow effort immediately -> steps down to next effort
+#   - 429 PER_DAY (daily RPD exhausted): skips remaining efforts on that key -> jumps straight to next API key
+#   - 400 unsupported effort (e.g. XHIGH): skips that effort immediately with 0 retries
+stages:
+  # Stage 1: Fast, high-RPD researcher gathering verified league analytics payloads.
+  tool:
+    key_order: [1, 2]          # Try GEMINI_API_KEY_1 (or GEMINI_API_KEY) first, then GEMINI_API_KEY_2
+    attempts: 2                # Total attempts per (model, key, effort) on transient 503/network errors (2 = 1 try + 1 retry)
+    backoff_sec: 2.5           # Base retry delay in seconds (multiplied by attempt number: 2.5s, 5.0s, ...)
+    temperature: 0.2           # Low temperature for deterministic tool & argument selection
+    # timeout_sec: 30          # Optional stage-wide timeout override (number, or map like {HIGH: 90, LOW: 30})
+    models:
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]         # Thinking levels to step through: OFF | MINIMAL | LOW | MEDIUM | HIGH | XHIGH
+      - model: gemini-3.6-flash
+        efforts: [LOW]
+
+  # Stage 2: Creative roast writer synthesizing the `<VERIFIED_TOOL_DATA>` dossier into JSON.
+  text:
+    key_order: [1, 2]          # Exhaust all listed efforts on API Key #1 for a model before moving to API Key #2
+    attempts: 2                # Default total attempts per (model + key + effort); can also be overridden per model or per effort
+    backoff_sec: 3.0           # Base delay before retrying transient 503 high-demand spikes
+    temperature: 1.0           # High creativity for original slander names and comedic angles
+    models:
+      # Primary writer: API 1 (HIGH -> MEDIUM -> LOW) -> API 2 (HIGH -> MEDIUM -> LOW)
+      - model: gemini-3.5-flash-lite #gemini-4-hydrogen
+        efforts: [LOW] #[HIGH, MEDIUM, LOW]
+
+      # Fallback #1: API 1 (XHIGH -> HIGH -> MEDIUM -> LOW) -> API 2 (XHIGH -> HIGH -> MEDIUM -> LOW)
+      - model: gemini-3.8-flash
+        efforts: [XHIGH, HIGH, MEDIUM, LOW]
+
+      # Fallback #2: API 1 (HIGH -> MEDIUM -> LOW) -> API 2 (HIGH -> MEDIUM -> LOW)
+      - model: gemini-3.6-flash
+        efforts: [HIGH, MEDIUM, LOW]
+
+      # Emergency high-RPD safety net so a scheduled post never drops completely
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]

@@ -1,38 +1,45 @@
-"""Shared generic prompt builders enforcing strict DB tool stat grounding across all branches."""
+"""Shared reusable prompt building blocks (strict DB grounding, persona formatting, cooldowns, dossier wrapper).
 
-from typing import Any, Dict, Sequence
+Feature-specific prompt templates (e.g. Hater Central's FORMAT ROTATION, slander-name memory, and JSON schema,
+or Commentary's broadcast script) live inside their respective `features/<name>/` packages.
+"""
 
-from commentary_bot.personas.models import Persona
+import json
+from typing import Any, Dict, List, Sequence
 
-DEFAULT_JSON_OUTPUT_FORMAT = """Return ONLY valid JSON with these exact keys (no markdown fences):
-{
-  "text": "<your final Telegram message text>",
-  "focal_targets": ["<e.g. player:Alex or team:Wolves>"],
-  "angle": "<short label of the main topic or angle used>",
-  "format_style": "<style label used>"
-}"""
+from commentary_bot.features.models import Persona
 
 
-def build_system_prompt(
-    persona: Persona,
-    extra_rules: Sequence[str] = (),
-    output_format: str = DEFAULT_JSON_OUTPUT_FORMAT,
-) -> str:
-    """
-    Build a branch-agnostic system instruction combining shared stat-grounding rules,
-    the loaded `Persona` config (including its YAML examples), optional branch-specific
-    rules, and the expected output format.
-    """
-    style_lines = "\n".join(f"- {s}" for s in persona.voice.style) or "- Concise, engaging football commentary."
-    format_lines = "\n".join(f"- {f}" for f in persona.voice.formatting) or "- Plain text only."
-    angle_lines = "\n".join(f"- {a}" for a in persona.preferred_angles) or "- Highlight notable stats or fixtures."
-    guardrail_lines = "\n".join(f"- {g}" for g in persona.guardrails) or "- Ground all claims in tool outputs."
-
+def format_grounding_rules(extra_rules: Sequence[str] = ()) -> str:
+    """Shared non-negotiable anti-hallucination data grounding rules for all features."""
     extra_block = ""
     if extra_rules:
         extra_block = "\n" + "\n".join(
             f"{idx}. {rule}" for idx, rule in enumerate(extra_rules, start=6)
         )
+    return (
+        "STRICT DATA GROUNDING RULES (NON-NEGOTIABLE):\n"
+        "1. Ground your entire output strictly in the verified league analytics data for this turn "
+        "(either pre-gathered inside `<VERIFIED_TOOL_DATA>` or returned by live tool calls if tools are attached).\n"
+        "2. Every STATISTIC (scoreline, rank, goal, assist, point total, match count, split, or streak) "
+        "you mention MUST come verbatim from the verified tool data in this turn.\n"
+        "3. NEVER invent, guess, extrapolate, or round statistics. If no official matches have been played yet "
+        "(max_official_mw == 0), base your output strictly on upcoming pending fixtures and rosters from "
+        "`get_season_context` / `query_matches_and_h2h`.\n"
+        "4. LAYERED DEPTH: Whenever multiple tool datasets are available, combine at least 2 complementary "
+        "numbers or contradictions (e.g. headline tally + duo carry/passenger split, opponent split, "
+        "counterfactual table drop, streak, comparison delta, or H2H scoreline) instead of quoting a single surface stat.\n"
+        "5. NEVER output internal IDs, database keys, or raw JSON field names in user-facing text."
+        f"{extra_block}"
+    )
+
+
+def format_persona_sections(persona: Persona) -> str:
+    """Render a `Persona`'s voice, formatting, angles, guardrails, and examples as clean prompt sections."""
+    style_lines = "\n".join(f"- {s}" for s in persona.voice.style) or "- Concise, engaging football commentary."
+    format_lines = "\n".join(f"- {f}" for f in persona.voice.formatting) or "- Plain text only."
+    angle_lines = "\n".join(f"- {a}" for a in persona.preferred_angles) or "- Highlight notable stats or fixtures."
+    guardrail_lines = "\n".join(f"- {g}" for g in persona.guardrails) or "- Ground all claims in tool outputs."
 
     examples_block = ""
     if persona.examples:
@@ -42,63 +49,38 @@ def build_system_prompt(
             f"{ex_lines}"
         )
 
-    return f"""You are {persona.name} ({persona.handle}), {persona.role}.
-
-STRICT DATA GROUNDING RULES (NON-NEGOTIABLE):
-1. Ground your entire post strictly in the verified league analytics data for this turn (either pre-gathered inside `<VERIFIED_TOOL_DATA>` or returned by live tool calls if tools are attached).
-2. Every STATISTIC (scoreline, rank, goal, assist, point total, match count, split, or streak) you mention MUST come verbatim from the verified tool data in this turn.
-3. NEVER invent, guess, extrapolate, or round statistics. If no official matches have been played yet (max_official_mw == 0), base your post strictly on upcoming pending fixtures and rosters from `get_season_context` / `query_matches_and_h2h`.
-4. LAYERED DEPTH: Whenever multiple tool datasets are available, combine at least 2 complementary numbers or contradictions (e.g. overall tally paired with duo carry/passenger split, opponent split, counterfactual table drop, streak, or H2H scoreline) instead of quoting a single surface stat.
-5. NEVER output internal IDs, database keys, or raw JSON field names in "text".{extra_block}
-
-VOICE & STYLE:
-{style_lines}
-
-FORMATTING:
-{format_lines}
-
-PREFERRED ANGLES:
-{angle_lines}
-
-GUARDRAILS:
-{guardrail_lines}{examples_block}
-
-OUTPUT FORMAT:
-{output_format}"""
+    return (
+        f"VOICE & STYLE:\n{style_lines}\n\n"
+        f"FORMATTING:\n{format_lines}\n\n"
+        f"PREFERRED ANGLES:\n{angle_lines}\n\n"
+        f"GUARDRAILS:\n{guardrail_lines}{examples_block}"
+    )
 
 
-def build_user_prompt(
-    persona: Persona,
-    current_matchweek: int,
-    max_official_mw: int,
+def format_candidate_leads_block(candidate_leads: Sequence[Dict[str, Any]]) -> str:
+    """Format pre-scanned storyline leads for Stage 1 or Stage 2 briefs."""
+    if not candidate_leads:
+        return (
+            "Inspect the league using your tools (start with `query_standings_timeline` or "
+            "`query_matches_and_h2h`, then drill down with targeted tool calls) and surface one fresh storyline."
+        )
+    lead_lines = "\n".join(
+        f"- [{lead.get('type')}] ({lead.get('target_id')}): {lead.get('summary')}"
+        for lead in candidate_leads
+    )
+    return (
+        "CANDIDATE LEADS (pre-scanned across match drama, player splits & team trends — "
+        "pick ONE strong lead and verify supporting numbers):\n"
+        + lead_lines
+    )
+
+
+def format_cooldown_block(
     excluded_targets: Sequence[str] = (),
     excluded_angles: Sequence[str] = (),
-    candidate_leads: Sequence[Dict[str, Any]] = (),
-    preferred_format: str = "",
-    recent_posts: Sequence[str] = (),
 ) -> str:
-    """Build the generic per-post prompt with matchweek state, leads, format, and cooldowns."""
-    parts = [
-        f"Current active matchweek: MW{current_matchweek} (latest completed matchweek: MW{max_official_mw}).",
-    ]
-
-    if candidate_leads:
-        lead_lines = "\n".join(
-            f"- [{lead.get('type')}] ({lead.get('target_id')}): {lead.get('summary')}"
-            for lead in candidate_leads
-        )
-        parts.append(
-            "CANDIDATE LEADS (pre-scanned & filtered for freshness — pick ONE strong lead and use 1-2 targeted tools like `query_splits_and_chemistry`, `query_matches_and_h2h`, or `query_player_timeline` to pull exact supporting numbers):\n"
-            + lead_lines
-        )
-    else:
-        parts.append(
-            "Inspect the league using your tools (start with `get_season_context` or `query_matches_and_h2h`, then drill down with 1-2 targeted tool calls) and write one fresh post."
-        )
-
-    if preferred_format:
-        parts.append(f"FORMAT ROTATION — Use the `{preferred_format}` style for this post so back-to-back posts vary in rhythm.")
-
+    """Build reusable target & angle cooldown lines (returns empty string if neither is set)."""
+    parts: List[str] = []
     if excluded_targets:
         parts.append(
             "COOLDOWN — Avoid making these recently covered targets the main focus unless no other storyline exists: "
@@ -109,17 +91,52 @@ def build_user_prompt(
             "COOLDOWN — Avoid repeating these recently used angles if another strong angle is available: "
             + ", ".join(excluded_angles)
         )
-    if recent_posts:
-        history_lines = "\n".join(
-            f"[{idx}] {post.strip()}"
-            for idx, post in enumerate(recent_posts, start=1)
-            if post and post.strip()
-        )
-        if history_lines:
-            parts.append(
-                "RECENT POSTS ALREADY PUBLISHED (DO NOT copy or reuse their openers, metaphors, catchphrases, or closers — write something genuinely fresh):\n"
-                + history_lines
-            )
-
-    parts.append(f"Write in the voice of {persona.handle} and follow the required OUTPUT FORMAT.")
     return "\n\n".join(parts)
+
+
+def format_recent_posts_block(recent_posts: Sequence[str] = ()) -> str:
+    """Build reusable anti-repetition recent-post memory block."""
+    history_lines = "\n".join(
+        f"[{idx}] {post.strip()}"
+        for idx, post in enumerate(recent_posts, start=1)
+        if post and post.strip()
+    )
+    if not history_lines:
+        return ""
+    return (
+        "RECENT POSTS ALREADY PUBLISHED (DO NOT copy or reuse their openers, metaphors, catchphrases, or closers — "
+        "write something genuinely fresh):\n"
+        + history_lines
+    )
+
+
+def format_verified_dossier_block(
+    dossier: Sequence[Dict[str, Any]],
+    *,
+    guidance: str = "",
+) -> str:
+    """Wrap verified Stage 1 tool outputs in `<VERIFIED_TOOL_DATA>` for tool-free Stage 2 synthesis."""
+    dossier_json = json.dumps(list(dossier), ensure_ascii=False, separators=(",", ":"))
+    extra = f" {guidance.strip()}" if guidance.strip() else ""
+    return (
+        "TOOL EXECUTION COMPLETE — All league analytics tool calls for this turn have ALREADY been executed. "
+        "Do NOT attempt to call tools. Treat the `VERIFIED TOOL DATA` JSON array below as the authoritative "
+        f"tool responses for this turn.{extra}\n"
+        f"<VERIFIED_TOOL_DATA>\n{dossier_json}\n</VERIFIED_TOOL_DATA>"
+    )
+
+
+def build_system_prompt(
+    persona: Persona,
+    extra_rules: Sequence[str] = (),
+    output_format: str = "",
+) -> str:
+    """Compose a generic system prompt from shared grounding rules, persona sections, and feature output format."""
+    sections = [
+        f"You are {persona.name} ({persona.handle}), {persona.role}.",
+        format_grounding_rules(extra_rules),
+        format_persona_sections(persona),
+    ]
+    if output_format.strip():
+        sections.append(f"OUTPUT FORMAT:\n{output_format.strip()}")
+    return "\n\n".join(sections)

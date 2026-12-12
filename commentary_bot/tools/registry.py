@@ -5,7 +5,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from commentary_bot.db.snapshot import SeasonSnapshot
-from commentary_bot.tools import anomaly_tools, match_tools, split_tools, timeline_tools
+from commentary_bot.tools import anomaly_tools, compare_tools, match_tools, split_tools, timeline_tools
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ def _safe_tool(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Dict[str, Any
 
 def build_gemini_tools(snapshot: SeasonSnapshot) -> List[Callable[..., Dict[str, Any]]]:
     """
-    Create 7 clean, typed callables bound to `snapshot` for `google-genai` tool calling.
+    Create 9 clean, typed callables bound to `snapshot` for `google-genai` tool calling.
     Uses human-readable team/player names so Gemini never sees internal database IDs.
     """
 
@@ -148,13 +148,43 @@ def build_gemini_tools(snapshot: SeasonSnapshot) -> List[Callable[..., Dict[str,
     def scan_anomalies(
         matchweek: Optional[int] = None,
         category: str = "all",
+        polarity: str = "all",
     ) -> Dict[str, Any]:
-        """Scan for ranked storylines/roasts: duo_carries, goal_droughts, upsets, blowouts, table_collapses, winless_skids, draw_merchants, statpadders, deadline_dodgers."""
+        """Scan for ranked storylines across 17 two-sided axes (polarity: 'all' | 'negative' | 'positive')."""
         return anomaly_tools.scan_anomalies(
             snapshot,
             matchweek=int(matchweek) if matchweek is not None else None,
             category=str(category),
+            polarity=str(polarity),
         )
+
+    @_safe_tool
+    def compare_players(
+        player1_name: str,
+        player2_name: str,
+    ) -> Dict[str, Any]:
+        """Compare two players side-by-side: points, goals, assists, rank, recent form, duo/H2H splits, and deltas."""
+        uid1 = snapshot.resolve_player_id(player1_name)
+        if uid1 is None:
+            return {"error": f"Unknown player '{player1_name}'"}
+        uid2 = snapshot.resolve_player_id(player2_name)
+        if uid2 is None:
+            return {"error": f"Unknown player '{player2_name}'"}
+        return compare_tools.compare_players(snapshot, uid1, uid2)
+
+    @_safe_tool
+    def compare_teams(
+        team1_name: str,
+        team2_name: str,
+    ) -> Dict[str, Any]:
+        """Compare two teams side-by-side: table rank, W/D/L, GD, form, duo split, deltas, and full H2H record."""
+        tid1 = snapshot.resolve_team_id(team1_name)
+        if tid1 is None:
+            return {"error": f"Unknown team '{team1_name}'"}
+        tid2 = snapshot.resolve_team_id(team2_name)
+        if tid2 is None:
+            return {"error": f"Unknown team '{team2_name}'"}
+        return compare_tools.compare_teams(snapshot, tid1, tid2)
 
     return [
         get_season_context,
@@ -164,4 +194,6 @@ def build_gemini_tools(snapshot: SeasonSnapshot) -> List[Callable[..., Dict[str,
         query_splits_and_chemistry,
         simulate_without_player,
         scan_anomalies,
+        compare_players,
+        compare_teams,
     ]

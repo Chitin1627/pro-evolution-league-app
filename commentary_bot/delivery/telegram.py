@@ -137,3 +137,24 @@ class TelegramSender:
             ),
             timeout_sec=30.0,
         )
+
+    async def send_audio(
+        self,
+        audio_bytes: bytes,
+        caption: Optional[str] = None,
+        filename: str = "commentary.wav",
+    ) -> int:
+        """Send synthesized commentary audio to Telegram with optional caption and retry handling."""
+        data: Dict[str, Any] = {"chat_id": str(self._chat_id)}
+        if caption:
+            data["caption"] = caption[:TELEGRAM_MAX_CAPTION_LEN]
+        mime = "audio/ogg" if filename.lower().endswith(".ogg") else "audio/wav"
+        return await self._post_with_retries(
+            "sendAudio",
+            lambda client, url: client.post(
+                url,
+                data=data,
+                files={"audio": (filename, audio_bytes, mime)},
+            ),
+            timeout_sec=45.0,
+        )
