@@ -246,11 +246,15 @@ def load_feature_pipeline(feature_name: str, filename: str = "pipeline.yaml") ->
     mem_raw = data.get("memory") or {}
     if not isinstance(mem_raw, dict):
         raise ValueError(f"{feature_name}: 'memory' in {path} must be a mapping.")
+    raw_n_targets = mem_raw.get("avoid_last_n_targets")
+    raw_n_angles = mem_raw.get("avoid_last_n_angles")
     memory = FeatureMemoryConfig(
         max_stored_posts=max(1, int(mem_raw.get("max_stored_posts", 50))),
         recent_posts_in_prompt=max(0, int(mem_raw.get("recent_posts_in_prompt", 3))),
         recent_post_max_chars=max(50, int(mem_raw.get("recent_post_max_chars", 380))),
         store_message_text=bool(mem_raw.get("store_message_text", True)),
+        avoid_last_n_targets=max(0, int(raw_n_targets)) if raw_n_targets is not None else None,
+        avoid_last_n_angles=max(0, int(raw_n_angles)) if raw_n_angles is not None else None,
     )
 
     options_raw = data.get("options") or {}

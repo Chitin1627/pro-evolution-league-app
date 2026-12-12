@@ -325,10 +325,20 @@ class HaterCentralFeature(BaseFeature):
             available_formats = [f for f in FORMAT_STYLES if f != last_format] or list(FORMAT_STYLES)
             preferred_format = random.choice(available_formats)
 
+        n_targets = (
+            pipeline.memory.avoid_last_n_targets
+            if pipeline.memory.avoid_last_n_targets is not None
+            else persona.cooldown.avoid_last_n_targets
+        )
+        n_angles = (
+            pipeline.memory.avoid_last_n_angles
+            if pipeline.memory.avoid_last_n_angles is not None
+            else persona.cooldown.avoid_last_n_angles
+        )
         excluded_targets, excluded_angles = await state_store.get_recent_exclusions(
             branch=self.name,
-            n_targets=persona.cooldown.avoid_last_n_targets,
-            n_angles=persona.cooldown.avoid_last_n_angles,
+            n_targets=n_targets,
+            n_angles=n_angles,
             season_key=snapshot.season_key,
         )
         recent_records = (

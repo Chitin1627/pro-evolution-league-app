@@ -64,12 +64,14 @@ class FeatureSchedule:
 
 @dataclass(frozen=True)
 class FeatureMemoryConfig:
-    """Per-feature post history & metadata retention settings."""
+    """Per-feature post history, cooldowns & metadata retention settings."""
 
     max_stored_posts: int = 50
     recent_posts_in_prompt: int = 3
     recent_post_max_chars: int = 380
     store_message_text: bool = True
+    avoid_last_n_targets: Optional[int] = None
+    avoid_last_n_angles: Optional[int] = None
 
 
 @dataclass(frozen=True)
