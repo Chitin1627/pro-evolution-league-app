@@ -244,14 +244,16 @@ class SchedulerEngine:
             self._last_any_post_at = datetime.now(IST)
             self._failure_streaks[feature_name] = 0
             logger.info(
-                "Posted '%s' message_id=%s mode=%s model=%s (angle=%s, format=%s, primary=%s).",
+                "Posted '%s' message_id=%s mode=%s | angle=%s | format=%s | primary=%s | focal=%s | slander=%s | model=%s",
                 feature.name,
                 msg_id,
                 delivery_mode,
-                result.writer_model,
                 result.angle,
                 result.format_style,
-                result.primary_targets or result.focal_targets,
+                result.primary_targets,
+                result.focal_targets,
+                result.slander_names,
+                result.writer_model,
             )
         except asyncio.CancelledError:
             raise
