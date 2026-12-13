@@ -5,16 +5,16 @@
 # Controls 24/7 automatic posting cadence for this feature in SchedulerEngine.
 schedule:
   enabled: true                # Master switch: true = scheduled in 24/7 loop; false = disabled
-  posts_per_week_min: 7        # Minimum randomized posts per 7-day window
-  posts_per_week_max: 12       # Maximum randomized posts per 7-day window
-  min_gap_hours: 6.0           # Minimum hours enforced between two Hater Central posts
+  posts_per_week_min: 4        # Minimum randomized posts per 7-day window
+  posts_per_week_max: 7       # Maximum randomized posts per 7-day window
+  min_gap_hours: 24.0           # Minimum hours enforced between two Hater Central posts
 
 # Controls how many posts & metadata are retained in StateStore and sent to the LLM for anti-repetition.
 memory:
   avoid_last_n_targets: 4      # Exclude primary_targets roasted in the last N posts (teams & players tracked separately)
-  avoid_last_n_angles: 5       # Exclude canonical angles used in the last N posts
-  max_stored_posts: 30         # Max recent posts + metadata kept in RAM fallback (Postgres keeps all historical rows)
-  recent_posts_in_prompt: 5    # How many recent post texts are injected into the prompt so jokes/openers aren't repeated
+  avoid_last_n_angles: 7       # Exclude canonical angles used in the last N posts
+  max_stored_posts: 20         # Max recent posts + metadata kept in RAM fallback (Postgres keeps all historical rows)
+  recent_posts_in_prompt: 7    # How many recent post texts are injected into the prompt so jokes/openers aren't repeated
   recent_post_max_chars: 380   # Max characters kept per recent post snippet inside the prompt
   store_message_text: true     # true = store post text + metadata; false = store metadata only (targets, angle, format)
 
@@ -26,10 +26,10 @@ options:
   slander_names_history_limit: 10  # How many recent posts' slander_names are shown to the writer (Option B: prefer fresh, allow callbacks)
   # Optional per-angle severity multipliers applied before 3-bucket weighted sampling (1.0 = neutral):
   category_weights:
-    empty_calorie_mvp: 1.15
-    duo_passenger: 1.10
-    blowout_loss: 1.10
-    goal_fest: 1.05
+    empty_calorie_mvp: 1.00
+    duo_passenger: 1.00
+    blowout_loss: 1.00
+    goal_fest: 1.00
 
 # Named LLM stages executed by `GeminiRunner`.
 # Waterfall traversal order per stage:
