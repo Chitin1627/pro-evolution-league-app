@@ -22,6 +22,17 @@ class Settings:
     )
     ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "AdminPassword123!")
 
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_GROUP_CHAT_ID: str = os.getenv("TELEGRAM_GROUP_CHAT_ID", "")
+    APP_PUBLIC_URL: str = os.getenv("APP_PUBLIC_URL", "")
+    BOT_WEBHOOK_SECRET: str = os.getenv("BOT_WEBHOOK_SECRET", "")
+
+    # Admin-Assisted Password Reset Configuration
+    APP_BASE_URL: str = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = int(
+        os.getenv("PASSWORD_RESET_TOKEN_EXPIRE_MINUTES", "30")
+    )
+
 
 settings = Settings()
 

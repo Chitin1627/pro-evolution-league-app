@@ -1,0 +1,4 @@
+# Phase 3: Studio pundit panel personas & debate friction rules (populated during Pundits implementation)
+panel_rules:
+  speakers_per_post: [2, 3]
+personas: []

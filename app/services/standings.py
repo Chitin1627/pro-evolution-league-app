@@ -1,18 +1,21 @@
 from collections import defaultdict
 from functools import cmp_to_key
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 from sqlalchemy.orm import Session
 
-from app.models import Match, MatchStat, MatchStatus, Team, User
+from app.auth import get_active_season
+from app.models import Match, MatchStat, MatchStatus, SeasonPlayer, Team, User
 from app.schemas import PlayerLeaderboardRowOut, StandingRowOut
 
 COUNTED_MATCH_STATUSES = {MatchStatus.ACCEPTED, MatchStatus.AUTO_DRAWN}
 
 
-def calculate_standings(db: Session) -> List[StandingRowOut]:
+def calculate_standings(
+    db: Session, season_id: Optional[int] = None
+) -> List[StandingRowOut]:
     """
     Compute the Premier League-style standings table across all official matches
-    (ACCEPTED and AUTO_DRAWN).
+    (ACCEPTED and AUTO_DRAWN) for the given (or active) season.
     Standard Rules:
     - 3 points for Win, 1 point for Draw, 0 points for Loss
     - Tie-breakers:
@@ -22,10 +25,14 @@ def calculate_standings(db: Session) -> List[StandingRowOut]:
       4. Overall Goals For (GF, descending)
       5. Team Name (ascending)
     """
-    teams = db.query(Team).all()
+    sid = season_id if season_id is not None else get_active_season(db).id
+    teams = db.query(Team).filter(Team.season_id == sid).all()
     official_matches = (
         db.query(Match)
-        .filter(Match.status.in_(COUNTED_MATCH_STATUSES))
+        .filter(
+            Match.season_id == sid,
+            Match.status.in_(COUNTED_MATCH_STATUSES),
+        )
         .all()
     )
 
@@ -157,29 +164,50 @@ def calculate_standings(db: Session) -> List[StandingRowOut]:
     ]
 
 
-def calculate_mvp_leaderboard(db: Session) -> List[PlayerLeaderboardRowOut]:
+def calculate_mvp_leaderboard(
+    db: Session, season_id: Optional[int] = None
+) -> List[PlayerLeaderboardRowOut]:
     """
     Aggregate individual human player performances (Total Points, Goals, Assists)
-    across all ACCEPTED matches to produce the MVP Leaderboard.
+    across all ACCEPTED matches in the given (or active) season to produce the MVP Leaderboard.
     """
-    players = (
-        db.query(User)
-        .filter(User.is_admin == False)  # noqa: E712
-        .order_by(User.id.asc())
-        .all()
-    )
-    teams = db.query(Team).all()
+    sid = season_id if season_id is not None else get_active_season(db).id
+
+    teams = db.query(Team).filter(Team.season_id == sid).all()
     user_team_map: Dict[int, str] = {}
+    participant_ids: Set[int] = set()
     for t in teams:
         user_team_map[t.player1_id] = t.name
         user_team_map[t.player2_id] = t.name
+        participant_ids.add(t.player1_id)
+        participant_ids.add(t.player2_id)
+
+    enrolled_ids = {
+        uid
+        for (uid,) in db.query(SeasonPlayer.user_id)
+        .filter(SeasonPlayer.season_id == sid)
+        .all()
+    }
+    participant_ids.update(enrolled_ids)
 
     accepted_stats = (
         db.query(MatchStat)
         .join(Match, MatchStat.match_id == Match.id)
-        .filter(Match.status == MatchStatus.ACCEPTED)
+        .filter(Match.season_id == sid, Match.status == MatchStatus.ACCEPTED)
         .all()
     )
+    for st in accepted_stats:
+        participant_ids.add(st.user_id)
+
+    if participant_ids:
+        players = (
+            db.query(User)
+            .filter(User.is_admin == False, User.id.in_(participant_ids))  # noqa: E712
+            .order_by(User.id.asc())
+            .all()
+        )
+    else:
+        players = []
 
     agg: Dict[int, dict] = {
         p.id: {

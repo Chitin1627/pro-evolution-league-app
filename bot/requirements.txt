@@ -1,0 +1,7 @@
+python-telegram-bot[job-queue,rate-limiter]==21.9
+httpx==0.28.1
+psycopg[binary]==3.2.3
+psycopg-pool==3.2.4
+python-dotenv==1.0.1
+tzdata==2024.2
+Pillow==11.0.0

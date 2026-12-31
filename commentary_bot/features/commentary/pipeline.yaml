@@ -1,0 +1,64 @@
+# ==============================================================================
+# COMMENTARY (Phase 2) — Schedule, Feature Options, and 3-Stage Audio Pipeline
+# ==============================================================================
+
+# Controls 24/7 automatic posting cadence for Commentary in SchedulerEngine.
+schedule:
+  enabled: false               # Set to true once Phase 2 Commentary feature is enabled
+  posts_per_week_min: 2        # Minimum randomized commentary broadcasts per 7-day window
+  posts_per_week_max: 4        # Maximum randomized commentary broadcasts per 7-day window
+  min_gap_hours: 24.0          # Minimum hours enforced between two Commentary posts
+
+# Controls how many commentary broadcasts & metadata are retained in StateStore.
+memory:
+  max_stored_posts: 20         # Max recent broadcasts + metadata (targets, angle, format, timestamp) kept in memory
+  recent_posts_in_prompt: 3    # How many recent broadcast summaries/scripts to include in prompt memory
+  recent_post_max_chars: 380   # Max characters kept per recent post snippet inside the prompt
+  store_message_text: true     # true = store script text + metadata; false = store metadata only
+
+# Feature-specific options read by `features/commentary/feature.py`.
+options:
+  tool_rounds: 1               # Single targeted match/box-score lookup wave
+  max_tool_calls_per_wave: 4   # Maximum parallel tool calls per wave
+
+# 3-stage pipeline: Stage 1 (tool lookup) -> Stage 2 (broadcast script) -> Stage 3 (TTS audio).
+# Waterfall order per stage: Model -> API Key (`key_order`) -> Effort (`efforts`) -> Attempts (`attempts`).
+stages:
+  # Stage 1: Pull verified match box scores, H2H history, and standings context.
+  tool:
+    key_order: [1, 2]          # Try API Key #1 first, then fail over to API Key #2
+    attempts: 2                # Total attempts per (model, key, effort) on transient 503/network errors
+    backoff_sec: 2.5           # Base delay in seconds between retries
+    temperature: 0.2           # Low temperature for deterministic tool calls
+    models:
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]
+      - model: gemini-3.6-flash
+        efforts: [LOW]
+
+  # Stage 2: Write natural play-by-play / duo commentator dialogue script from verified stats.
+  text:
+    key_order: [1, 2]          # Exhaust listed efforts on API Key #1 before switching to API Key #2
+    attempts: 2                # Total attempts per (model, key, effort)
+    backoff_sec: 3.0           # Base retry delay in seconds
+    temperature: 0.9           # Expressive broadcast storytelling temperature
+    models:
+      - model: gemini-4-hydrogen
+        efforts: [HIGH, MEDIUM, LOW]
+      - model: gemini-3.8-flash
+        efforts: [HIGH, MEDIUM, LOW]
+      - model: gemini-3.6-flash
+        efforts: [MEDIUM, LOW]
+
+  # Stage 3: Synthesize spoken commentary audio from the Stage 2 script via Gemini TTS.
+  audio:
+    key_order: [1, 2]          # API key preference order for TTS audio calls
+    attempts: 2                # Total attempts per (model, key) before falling back to next TTS model
+    backoff_sec: 3.0           # Base retry delay in seconds
+    timeout_sec: 60            # Per-attempt timeout in seconds for TTS audio synthesis
+    voice: "Kore"              # Default prebuilt Gemini TTS voice (overridable per commentator persona)
+    models:
+      - model: gemini-2.5-pro-preview-tts
+        efforts: ["OFF"]       # TTS models do not use thinking levels ("OFF" omits thinking_config)
+      - model: gemini-2.5-flash-preview-tts
+        efforts: ["OFF"]

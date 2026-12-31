@@ -2,7 +2,8 @@ from typing import Dict, List, Optional, Tuple
 import networkx as nx
 from sqlalchemy.orm import Session
 
-from app.models import Match, Preference, Team, User
+from app.auth import get_active_season
+from app.models import Match, MatchStat, Preference, SeasonPlayer, Team, User
 
 
 def build_complete_preference_matrix(
@@ -201,31 +202,41 @@ def _minimum_weight_matching(
     return sorted(pairs)
 
 
-def run_partner_matchmaking(db: Session) -> Tuple[List[Team], str]:
+def run_partner_matchmaking(
+    db: Session, season_id: Optional[int] = None
+) -> Tuple[List[Team], str]:
     """
-    Pair all non-admin players into 2v2 teams based on their preference rankings.
+    Pair all enrolled non-admin players in the active (or specified) season into
+    2v2 teams based on their preference rankings.
     First tries Irving's Stable Roommates algorithm; if the preference instance has
     an odd-rotation cycle (no strict theoretical stable partition), seamlessly falls
     back to Minimum-Weight Maximum-Cardinality Blossom Matching.
+    Only modifies teams/matches belonging to `season_id`; archived seasons are preserved.
     """
+    sid = season_id if season_id is not None else get_active_season(db).id
+
     players = (
         db.query(User)
-        .filter(User.is_admin == False)  # noqa: E712
+        .join(SeasonPlayer, SeasonPlayer.user_id == User.id)
+        .filter(
+            User.is_admin == False,  # noqa: E712
+            SeasonPlayer.season_id == sid,
+        )
         .order_by(User.id.asc())
         .all()
     )
 
     if len(players) < 4:
         raise ValueError(
-            f"At least 4 non-admin players are required to form a league (currently {len(players)})."
+            f"At least 4 enrolled non-admin players are required to form a league (currently {len(players)})."
         )
     if len(players) % 2 != 0:
         raise ValueError(
-            f"An even number of non-admin players is required for 2v2 matchmaking (currently {len(players)}). "
-            "Please add or remove 1 player in User Management."
+            f"An even number of enrolled non-admin players is required for 2v2 matchmaking (currently {len(players)}). "
+            "Please include or exclude 1 player in User Management."
         )
 
-    all_prefs = db.query(Preference).all()
+    all_prefs = db.query(Preference).filter(Preference.season_id == sid).all()
     ordered_lists, rank_lookup = build_complete_preference_matrix(players, all_prefs)
 
     # Attempt Irving's Stable Roommates first, fallback to Blossom Minimum-Weight Matching
@@ -236,9 +247,10 @@ def run_partner_matchmaking(db: Session) -> Tuple[List[Team], str]:
         pairs = _minimum_weight_matching(user_ids, rank_lookup)
         algorithm_used = "Minimum-Weight Mutual Rank Blossom Matching"
 
-    # Clear existing matches and teams before creating the newly matched teams
-    db.query(Match).delete()
-    db.query(Team).delete()
+    # Clear ONLY this season's matches, stats, and teams before creating newly matched teams
+    db.query(MatchStat).filter(MatchStat.season_id == sid).delete()
+    db.query(Match).filter(Match.season_id == sid).delete()
+    db.query(Team).filter(Team.season_id == sid).delete()
     db.flush()
 
     user_by_id = {u.id: u for u in players}
@@ -248,8 +260,9 @@ def run_partner_matchmaking(db: Session) -> Tuple[List[Team], str]:
         u_player = user_by_id[u_id]
         v_player = user_by_id[v_id]
         default_name = f"Team {idx}: {u_player.name.split()[0]} & {v_player.name.split()[0]}"
-        # Ensure uniqueness
+        # Ensure uniqueness within season
         team = Team(
+            season_id=sid,
             name=f"{default_name} (#{idx})",
             leader_id=u_id,
             player1_id=u_id,

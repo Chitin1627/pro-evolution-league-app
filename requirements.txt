@@ -10,3 +10,4 @@ python-multipart==0.0.17
 networkx==3.4.2
 apscheduler==3.10.4
 psycopg2-binary
+Pillow==11.0.0

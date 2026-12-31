@@ -89,6 +89,78 @@
             <!-- Populated dynamically by app.js -->
         </div>
 
+        <!-- Global Season Switcher Bar (Visible on Fixtures, Standings, Teams, Leaderboard) -->
+        <div id="season-switcher-bar" class="hidden mb-6 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <label for="season-switcher-select" class="text-xs font-bold uppercase tracking-wider text-slate-400">Viewing Season:</label>
+                <select id="season-switcher-select" onchange="app.onSeasonSwitcherChange(this.value)"
+                    class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none">
+                    <!-- Populated dynamically by app.js -->
+                </select>
+                <span id="season-switcher-badge"></span>
+            </div>
+            <button id="season-jump-current-btn" onclick="app.jumpToCurrentSeason()" class="hidden px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-bold text-emerald-300 transition">
+                &larr; Back to Current Season
+            </button>
+        </div>
+
+        <!-- Initial Boot Skeleton (Shown immediately while app initializes) -->
+        <section id="view-boot-skeleton" class="space-y-6" aria-busy="true" aria-label="Loading league portal">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center gap-3">
+                    <div class="skeleton h-6 w-24 rounded-full"></div>
+                    <div class="skeleton h-6 w-48 rounded-full"></div>
+                    <div class="skeleton h-4 w-64 hidden sm:block"></div>
+                </div>
+                <div class="skeleton h-4 w-40"></div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5">
+                    <div class="skeleton h-3 w-24"></div>
+                    <div class="skeleton h-6 w-40"></div>
+                    <div class="skeleton h-3 w-32"></div>
+                </div>
+                <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5">
+                    <div class="skeleton h-3 w-28"></div>
+                    <div class="skeleton h-6 w-44"></div>
+                    <div class="skeleton h-3 w-36"></div>
+                </div>
+                <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5">
+                    <div class="skeleton h-3 w-32"></div>
+                    <div class="skeleton h-6 w-36"></div>
+                    <div class="skeleton h-3 w-44"></div>
+                </div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
+                <div class="space-y-2">
+                    <div class="skeleton h-6 w-56"></div>
+                    <div class="skeleton h-3.5 w-80 max-w-full"></div>
+                </div>
+                <div class="rounded-2xl border border-slate-800 bg-slate-950/70 p-5 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <div class="skeleton h-5 w-14"></div>
+                            <div class="skeleton h-5 w-28 rounded-full"></div>
+                        </div>
+                        <div class="skeleton h-4 w-36"></div>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-7 items-center gap-4">
+                        <div class="md:col-span-3 space-y-2 flex flex-col md:items-end">
+                            <div class="skeleton h-5 w-40"></div>
+                            <div class="skeleton h-3 w-52"></div>
+                        </div>
+                        <div class="md:col-span-1 flex justify-center">
+                            <div class="skeleton h-10 w-20 rounded-xl"></div>
+                        </div>
+                        <div class="md:col-span-3 space-y-2">
+                            <div class="skeleton h-5 w-40"></div>
+                            <div class="skeleton h-3 w-52"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- =============================================================== -->
         <!-- 1. AUTH VIEW (Login & Registration)                             -->
         <!-- =============================================================== -->
@@ -112,6 +184,11 @@
                     </button>
                 </div>
 
+                <!-- Post-Reset Success Banner -->
+                <div id="login-reset-success-banner" class="hidden mb-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-300">
+                    Your password has been updated successfully. Please sign in with your new credentials.
+                </div>
+
                 <!-- Login Form -->
                 <form id="form-login" onsubmit="app.handleLogin(event)" class="space-y-4">
                     <div>
@@ -127,6 +204,12 @@
                     <button type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
                         Sign In to League
                     </button>
+                    <div class="text-center pt-1">
+                        <a href="/forgot-password" onclick="event.preventDefault(); app.openForgotPasswordPage();"
+                            class="text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline transition">
+                            Forgot Password?
+                        </a>
+                    </div>
                 </form>
 
                 <!-- Register Form -->
@@ -153,6 +236,121 @@
                         Complete Registration
                     </button>
                 </form>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- 1B. FORGOT PASSWORD VIEW                                        -->
+        <!-- =============================================================== -->
+        <section id="view-forgot-password" class="hidden max-w-md mx-auto my-8 px-2 sm:px-0">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8">
+                <div class="text-center mb-6">
+                    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-blue-600 text-slate-950 font-black text-2xl mb-3 shadow-lg shadow-emerald-500/20">
+                        2v2
+                    </div>
+                    <h1 class="text-2xl font-bold text-white">Password Assistance</h1>
+                    <p class="text-sm text-slate-400 mt-1">Account recovery is handled by the League Commissioner</p>
+                </div>
+
+                <div id="forgot-admin-info-box" role="status"
+                    class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 sm:p-5 flex items-start gap-3.5 shadow-inner">
+                    <div class="shrink-0 mt-0.5 w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                    </div>
+                    <p class="text-sm text-slate-100 leading-relaxed font-medium">
+                        Forgot your password? Please contact the ADMIN (League Commissioner) for assistance with resetting your account password.
+                    </p>
+                </div>
+
+                <div class="mt-6 pt-4 border-t border-slate-800/80">
+                    <a href="/" onclick="event.preventDefault(); app.goToLogin();"
+                        class="block w-full text-center py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        &larr; Back to Sign In
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <!-- =============================================================== -->
+        <!-- 1C. RESET PASSWORD VIEW                                         -->
+        <!-- =============================================================== -->
+        <section id="view-reset-password" class="hidden max-w-md mx-auto my-8">
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8">
+                <div class="text-center mb-6">
+                    <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-blue-600 text-slate-950 font-black text-2xl mb-3 shadow-lg shadow-emerald-500/20">
+                        2v2
+                    </div>
+                    <h1 class="text-2xl font-bold text-white">Reset Password</h1>
+                    <p class="text-sm text-slate-400 mt-1">Create a strong new password for your account.</p>
+                </div>
+
+                <div id="reset-loading-box" class="py-6 text-center text-xs text-slate-400">
+                    Verifying your password reset link...
+                </div>
+
+                <div id="reset-invalid-box" class="hidden space-y-4">
+                    <div class="rounded-xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs text-rose-300 leading-relaxed">
+                        <p class="font-bold text-sm text-rose-200 mb-1">Invalid or Expired Reset Link</p>
+                        <p id="reset-invalid-message">This password reset link is invalid, expired, or has already been used.</p>
+                    </div>
+                    <a href="/forgot-password" onclick="event.preventDefault(); app.openForgotPasswordPage();"
+                        class="block w-full text-center py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Contact Admin for Assistance
+                    </a>
+                </div>
+
+                <form id="form-reset-password" onsubmit="app.handleResetPassword(event)" class="hidden space-y-4" novalidate>
+                    <div>
+                        <label for="reset-new-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">New Password</label>
+                        <div class="relative">
+                            <input id="reset-new-password" type="password" required minlength="8" autocomplete="new-password" placeholder="Enter new password"
+                                class="w-full rounded-xl bg-slate-950 border border-slate-800 pl-4 pr-11 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                            <button type="button" id="toggle-reset-new-password" onclick="app.togglePasswordVisibility('reset-new-password', this)"
+                                aria-label="Show password" aria-pressed="false" title="Show password"
+                                class="absolute inset-y-0 right-0 flex items-center px-3.5 text-slate-400 hover:text-emerald-400 transition">
+                                <svg data-eye-open class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                </svg>
+                                <svg data-eye-closed class="w-4 h-4 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                                </svg>
+                            </button>
+                        </div>
+                        <p class="mt-1 text-[11px] text-slate-400">Minimum 8 characters, including at least one letter and one number.</p>
+                    </div>
+                    <div>
+                        <label for="reset-confirm-password" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Confirm New Password</label>
+                        <div class="relative">
+                            <input id="reset-confirm-password" type="password" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password"
+                                class="w-full rounded-xl bg-slate-950 border border-slate-800 pl-4 pr-11 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                            <button type="button" id="toggle-reset-confirm-password" onclick="app.togglePasswordVisibility('reset-confirm-password', this)"
+                                aria-label="Show password" aria-pressed="false" title="Show password"
+                                class="absolute inset-y-0 right-0 flex items-center px-3.5 text-slate-400 hover:text-emerald-400 transition">
+                                <svg data-eye-open class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                </svg>
+                                <svg data-eye-closed class="w-4 h-4 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    <p id="reset-form-error" class="hidden text-xs text-rose-400"></p>
+                    <button id="reset-submit-btn" type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/20">
+                        Confirm New Password
+                    </button>
+                </form>
+
+                <div class="mt-6 pt-4 border-t border-slate-800/80 text-center">
+                    <a href="/" onclick="event.preventDefault(); app.goToLogin();"
+                        class="text-xs font-semibold text-slate-400 hover:text-emerald-400 transition">
+                        &larr; Back to Sign In
+                    </a>
+                </div>
             </div>
         </section>
 
@@ -336,12 +534,17 @@
                 <div>
                     <h2 class="text-2xl font-bold text-amber-400">Commissioner Admin Control Center</h2>
                     <p class="text-sm text-slate-300 mt-1">
-                        Manage tournament lifecycle phases, run partner matchmaking, generate round-robin schedules, resolve disputes, and retroactively override any match or player stat.
+                        Manage tournament lifecycle phases, start new seasons, run partner matchmaking, generate round-robin schedules, resolve disputes, and retroactively override any match or player stat.
                     </p>
                 </div>
                 <button onclick="app.refreshCurrentView(this)" class="px-4 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-bold text-amber-300 transition whitespace-nowrap">
                     ↻ Refresh Admin Panel
                 </button>
+            </div>
+
+            <!-- Season Lifecycle Management Card -->
+            <div id="admin-season-card" class="rounded-2xl border border-emerald-500/30 bg-slate-900/70 p-6">
+                <!-- Populated by app.js -->
             </div>
 
             <!-- Grid: Phase Toggles & Tournament Engine Actions -->
@@ -397,10 +600,13 @@
             <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
                 <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
                     <div>
-                        <h3 class="text-lg font-bold text-white">5. Registered Players & User Management</h3>
-                        <p class="text-xs text-slate-400">Delete duplicate or erroneous user registrations prior to matchmaking.</p>
+                        <h3 class="text-lg font-bold text-white">5. Registered Players & Season Roster</h3>
+                        <p class="text-xs text-slate-400">Toggle who is playing in the current season without losing past season records, issue one-time password recovery links, or delete duplicate accounts with no history.</p>
                     </div>
                     <span id="admin-user-count" class="text-xs font-semibold text-emerald-400"></span>
+                </div>
+                <div id="admin-recovery-link-banner" class="hidden mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2">
+                    <!-- Populated by app.js -->
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-left border-collapse text-sm">
@@ -410,8 +616,9 @@
                                 <th class="py-3 px-4">Name</th>
                                 <th class="py-3 px-4">eFootball Username</th>
                                 <th class="py-3 px-4">Role</th>
+                                <th class="py-3 px-4">Season Roster</th>
                                 <th class="py-3 px-4">Assigned Team</th>
-                                <th class="py-3 px-4 text-right">Action</th>
+                                <th class="py-3 px-4 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="admin-users-tbody" class="divide-y divide-slate-800/60">
@@ -501,6 +708,85 @@
             <div id="modal-verify-body" class="p-6 space-y-5">
                 <!-- Populated by app.js -->
             </div>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL: START NEW SEASON CONFIRMATION                                -->
+    <!-- =================================================================== -->
+    <div id="modal-new-season" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div class="w-full max-w-lg rounded-2xl border border-emerald-500/30 bg-slate-900 shadow-2xl overflow-hidden my-8">
+            <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h3 class="text-lg font-bold text-emerald-400">Start a New Season</h3>
+                <button onclick="app.closeNewSeasonModal()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+            </div>
+            <form onsubmit="app.handleStartNewSeason(event)" class="p-6 space-y-5">
+                <div class="rounded-xl border border-slate-800 bg-slate-950/80 p-4 space-y-2 text-xs text-slate-300">
+                    <p class="font-bold text-white">What happens when you start a new season:</p>
+                    <ul class="list-disc pl-5 space-y-1 text-slate-400">
+                        <li><strong class="text-emerald-400" id="modal-archive-season-name">Current Season</strong> is archived &mdash; all its teams, fixtures, standings, and MVP stats remain preserved and browsable via the Season Switcher.</li>
+                        <li>A new active season begins in <strong>Pre-Season</strong> (<code class="text-slate-200">Registration = ON</code>, <code class="text-slate-200">Preferences / Team Setup / Season Live = OFF</code>, <code class="text-slate-200">Matchweek = 1</code>).</li>
+                        <li>Players keep their existing accounts and can be included or excluded in the Season Roster before matchmaking.</li>
+                    </ul>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">New Season Name (Optional)</label>
+                    <input id="new-season-name-input" type="text" maxlength="120" placeholder="e.g. Season 2"
+                        class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none" />
+                    <p class="text-[11px] text-slate-500 mt-1">Leave blank to auto-name (e.g., Season 2).</p>
+                </div>
+
+                <label class="flex items-start gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3 cursor-pointer">
+                    <input id="new-season-auto-enroll" type="checkbox" checked
+                        class="mt-0.5 rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500" />
+                    <span class="text-xs text-slate-300">
+                        <strong class="text-white">Auto-enroll all existing players</strong><br />
+                        <span class="text-slate-400">You can toggle individual players off in Section 5 if anyone is sitting out.</span>
+                    </span>
+                </label>
+
+                <div class="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                    <button type="button" onclick="app.closeNewSeasonModal()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300">
+                        Cancel
+                    </button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/20">
+                        Archive Current & Start New Season
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- MODAL: EDIT PLAYER PROFILE                                          -->
+    <!-- =================================================================== -->
+    <div id="modal-profile" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden my-8">
+            <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h3 class="text-lg font-bold text-white">Edit Player Profile</h3>
+                <button onclick="app.closeProfileModal()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+            </div>
+            <form onsubmit="app.submitProfileUpdate(event)" class="p-6 space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Display Name</label>
+                    <input id="profile-name-input" type="text" required minlength="2" maxlength="100"
+                        class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm text-white focus:border-emerald-400 focus:outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">eFootball Username</label>
+                    <input id="profile-efootball-input" type="text" required minlength="2" maxlength="100"
+                        class="w-full rounded-xl bg-slate-950 border border-slate-800 px-4 py-2.5 text-sm font-mono-num text-white focus:border-emerald-400 focus:outline-none" />
+                </div>
+                <div class="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                    <button type="button" onclick="app.closeProfileModal()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300">
+                        Cancel
+                    </button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-emerald-500/20">
+                        Save Changes
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 

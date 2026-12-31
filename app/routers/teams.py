@@ -1,8 +1,15 @@
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.auth import get_current_user, get_system_settings_model, get_user_team
+from app.auth import (
+    get_active_season,
+    get_current_user,
+    get_system_settings_model,
+    get_user_team,
+    require_user_or_bot,
+    resolve_season_id,
+)
 from app.cache import clear_all_cache
 from app.database import get_db
 from app.models import Team, User
@@ -15,6 +22,7 @@ def serialize_team(team: Team) -> TeamOut:
     """Convert a Team ORM object into TeamOut."""
     return TeamOut(
         id=team.id,
+        season_id=team.season_id,
         name=team.name,
         leader_id=team.leader_id,
         leader_name=team.leader.name if team.leader else None,
@@ -24,9 +32,14 @@ def serialize_team(team: Team) -> TeamOut:
 
 
 @router.get("", response_model=List[TeamOut])
-def list_teams(db: Session = Depends(get_db)):
-    """Return the Team Directory of all formed 2v2 teams, members, and leaders."""
-    teams = db.query(Team).order_by(Team.id.asc()).all()
+def list_teams(
+    season_id: Optional[int] = Query(default=None),
+    _: Optional[User] = Depends(require_user_or_bot),
+    db: Session = Depends(get_db),
+):
+    """Return the Team Directory of all formed 2v2 teams for the requested (or active) season."""
+    sid = resolve_season_id(db, season_id)
+    teams = db.query(Team).filter(Team.season_id == sid).order_by(Team.id.asc()).all()
     return [serialize_team(t) for t in teams]
 
 
@@ -62,11 +75,12 @@ def update_my_team(
             detail="Team Setup phase is currently closed by the Administrator.",
         )
 
-    team = get_user_team(db, current_user.id)
+    active_season = get_active_season(db)
+    team = get_user_team(db, current_user.id, season_id=active_season.id)
     if not team:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="You are not part of a formed team.",
+            detail="You are not part of a formed team in the current season.",
         )
 
     if payload.leader_id not in (team.player1_id, team.player2_id):
@@ -78,7 +92,11 @@ def update_my_team(
     clean_name = payload.name.strip()
     duplicate = (
         db.query(Team)
-        .filter(Team.name == clean_name, Team.id != team.id)
+        .filter(
+            Team.season_id == active_season.id,
+            Team.name == clean_name,
+            Team.id != team.id,
+        )
         .first()
     )
     if duplicate:

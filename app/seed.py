@@ -2,6 +2,7 @@ from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.migrations import backfill_season_players_and_settings
 from app.models import SystemSetting, User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -19,6 +20,7 @@ DEFAULT_SYSTEM_SETTINGS = {
     "track_points": "true",
     "track_goals": "true",
     "track_assists": "true",
+    "current_season_id": "1",
 }
 
 
@@ -63,4 +65,5 @@ def seed_initial_data(db: Session) -> None:
             admin_user.is_admin = True
 
     db.commit()
+    backfill_season_players_and_settings(db)
 

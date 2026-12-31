@@ -1,0 +1,369 @@
+"""In-memory SeasonSnapshot builder with cumulative MW1..N team and player timelines."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+import hashlib
+from typing import Any, Dict, List, Optional, Tuple
+
+from commentary_bot.db.league_reader import (
+    LeagueBundle,
+    MatchRecord,
+    MatchStatRecord,
+    PlayerRecord,
+    TeamRecord,
+    fetch_league_bundle,
+)
+from commentary_bot.db.standings_math import compute_standings
+
+OFFICIAL_STATUSES = {"accepted", "auto_drawn"}
+
+
+def compute_season_key(teams: List[TeamRecord]) -> str:
+    """Deterministic fingerprint of the current season's team/player roster."""
+    parts = [
+        f"{t.id}:{min(t.player1_id, t.player2_id)}-{max(t.player1_id, t.player2_id)}"
+        for t in sorted(teams, key=lambda x: x.id)
+    ]
+    raw = "|".join(parts).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+@dataclass
+class SeasonSnapshot:
+    """
+    Self-contained, read-only in-memory snapshot of the active season.
+    Pre-computes cumulative MW1, MW1..2, ..., MW1..N standings & player timelines
+    so all Gemini tools execute in microseconds with zero extra DB queries.
+    """
+
+    season_key: str
+    settings: Dict[str, Any]
+    season_live: bool
+    current_matchweek: int
+    total_matchweeks: int
+    max_official_mw: int
+
+    teams: List[TeamRecord]
+    players: List[PlayerRecord]
+    matches: List[MatchRecord]
+    official_matches: List[MatchRecord]
+    accepted_matches: List[MatchRecord]
+    match_stats: List[MatchStatRecord]
+
+    teams_by_id: Dict[int, TeamRecord]
+    players_by_id: Dict[int, PlayerRecord]
+    player_to_team_id: Dict[int, int]
+    matches_by_id: Dict[int, MatchRecord]
+    stats_by_match: Dict[int, List[MatchStatRecord]]
+    stats_by_user: Dict[int, List[MatchStatRecord]]
+
+    # Cumulative timelines keyed by upper matchweek bound `mw` (1..max_official_mw)
+    standings_timeline: Dict[int, List[Dict[str, Any]]]
+    player_timeline: Dict[int, List[Dict[str, Any]]]
+
+    @classmethod
+    def from_bundle(cls, bundle: LeagueBundle) -> "SeasonSnapshot":
+        teams_by_id = {t.id: t for t in bundle.teams}
+        players_by_id = {p.id: p for p in bundle.players}
+        player_to_team_id: Dict[int, int] = {}
+        for t in bundle.teams:
+            player_to_team_id[t.player1_id] = t.id
+            player_to_team_id[t.player2_id] = t.id
+
+        matches_by_id = {m.id: m for m in bundle.matches}
+        official_matches = [
+            m for m in bundle.matches if m.status in OFFICIAL_STATUSES
+        ]
+        accepted_matches = [
+            m for m in bundle.matches if m.status == "accepted"
+        ]
+
+        stats_by_match: Dict[int, List[MatchStatRecord]] = defaultdict(list)
+        stats_by_user: Dict[int, List[MatchStatRecord]] = defaultdict(list)
+        for st in bundle.match_stats:
+            stats_by_match[st.match_id].append(st)
+            stats_by_user[st.user_id].append(st)
+
+        total_matchweeks = max((m.matchweek for m in bundle.matches), default=1)
+        max_official_mw = max(
+            (m.matchweek for m in official_matches), default=0
+        )
+
+        standings_timeline = _build_standings_timeline(
+            teams=bundle.teams,
+            official_matches=official_matches,
+            players_by_id=players_by_id,
+            max_mw=max_official_mw,
+        )
+        player_timeline = _build_player_timeline(
+            players=bundle.players,
+            player_to_team_id=player_to_team_id,
+            teams_by_id=teams_by_id,
+            accepted_matches=accepted_matches,
+            stats_by_match=stats_by_match,
+            max_mw=max_official_mw,
+        )
+
+        return cls(
+            season_key=compute_season_key(bundle.teams),
+            settings=bundle.settings,
+            season_live=bool(bundle.settings.get("season_live", False)),
+            current_matchweek=int(bundle.settings.get("current_matchweek", 1)),
+            total_matchweeks=total_matchweeks,
+            max_official_mw=max_official_mw,
+            teams=bundle.teams,
+            players=bundle.players,
+            matches=bundle.matches,
+            official_matches=official_matches,
+            accepted_matches=accepted_matches,
+            match_stats=bundle.match_stats,
+            teams_by_id=teams_by_id,
+            players_by_id=players_by_id,
+            player_to_team_id=player_to_team_id,
+            matches_by_id=matches_by_id,
+            stats_by_match=dict(stats_by_match),
+            stats_by_user=dict(stats_by_user),
+            standings_timeline=standings_timeline,
+            player_timeline=player_timeline,
+        )
+
+    @property
+    def latest_standings(self) -> List[Dict[str, Any]]:
+        """Most recent official standings table (or empty table at MW 0)."""
+        key = self.max_official_mw if self.max_official_mw in self.standings_timeline else 0
+        return self.standings_timeline.get(key, [])
+
+    def resolve_team_id(self, team: Any) -> Optional[int]:
+        """Resolve a team name (or integer ID) to internal `team_id`."""
+        if team is None:
+            return None
+        if isinstance(team, int):
+            return team if team in self.teams_by_id else None
+        raw = str(team).strip()
+        low = raw.lower()
+        for t in self.teams:
+            if t.name.lower() == low:
+                return t.id
+        if raw.isdigit():
+            tid = int(raw)
+            if tid in self.teams_by_id:
+                return tid
+        for t in self.teams:
+            if low in t.name.lower():
+                return t.id
+        return None
+
+    def resolve_player_id(self, player: Any) -> Optional[int]:
+        """Resolve a player name or username (or integer ID) to internal `user_id`."""
+        if player is None:
+            return None
+        if isinstance(player, int):
+            return player if player in self.players_by_id else None
+        raw = str(player).strip()
+        low = raw.lstrip("@").lower()
+        for p in self.players:
+            if p.name.lower() == low or p.efootball_username.lower() == low:
+                return p.id
+        if raw.isdigit():
+            uid = int(raw)
+            if uid in self.players_by_id:
+                return uid
+        for p in self.players:
+            if low in p.name.lower():
+                return p.id
+        return None
+
+    def roster_directory(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Compact team & player name directory (zero raw DB IDs exposed to LLM)."""
+        return {
+            "teams": [
+                {
+                    "team_name": t.name,
+                    "players": [
+                        self.players_by_id[t.player1_id].name if t.player1_id in self.players_by_id else "Unknown",
+                        self.players_by_id[t.player2_id].name if t.player2_id in self.players_by_id else "Unknown",
+                    ],
+                }
+                for t in self.teams
+            ],
+        }
+
+    def team_recent_form(self, team_id: int, limit: int = 5) -> Dict[str, Any]:
+        """Return recent W/D/L sequence and active winless streak for a team."""
+        results: List[str] = []
+        for m in self.official_matches:
+            if m.home_score is None or m.away_score is None:
+                continue
+            if m.home_team_id == team_id:
+                gf, ga = m.home_score, m.away_score
+            elif m.away_team_id == team_id:
+                gf, ga = m.away_score, m.home_score
+            else:
+                continue
+            results.append("W" if gf > ga else ("L" if gf < ga else "D"))
+
+        winless_streak = 0
+        for res in reversed(results):
+            if res != "W":
+                winless_streak += 1
+            else:
+                break
+
+        recent = results[-limit:] if limit > 0 else results
+        return {
+            "recent_form": "-".join(recent),
+            "winless_streak": winless_streak,
+        }
+
+
+def _build_standings_timeline(
+    teams: List[TeamRecord],
+    official_matches: List[MatchRecord],
+    players_by_id: Dict[int, PlayerRecord],
+    max_mw: int,
+) -> Dict[int, List[Dict[str, Any]]]:
+    timeline: Dict[int, List[Dict[str, Any]]] = {}
+    if max_mw <= 0:
+        timeline[0] = compute_standings(teams, [], players_by_id)
+        return timeline
+
+    prev_pos: Dict[int, int] = {}
+    for mw in range(1, max_mw + 1):
+        cum_matches = [m for m in official_matches if m.matchweek <= mw]
+        rows = compute_standings(teams, cum_matches, players_by_id)
+        enriched: List[Dict[str, Any]] = []
+        for row in rows:
+            tid = row["team_id"]
+            pos = row["position"]
+            rank_change = (prev_pos[tid] - pos) if tid in prev_pos else 0
+            enriched.append({**row, "rank_change": rank_change})
+            prev_pos[tid] = pos
+        timeline[mw] = enriched
+    return timeline
+
+
+def _build_player_timeline(
+    players: List[PlayerRecord],
+    player_to_team_id: Dict[int, int],
+    teams_by_id: Dict[int, TeamRecord],
+    accepted_matches: List[MatchRecord],
+    stats_by_match: Dict[int, List[MatchStatRecord]],
+    max_mw: int,
+) -> Dict[int, List[Dict[str, Any]]]:
+    timeline: Dict[int, List[Dict[str, Any]]] = {}
+    if max_mw <= 0:
+        return timeline
+
+    # Accumulate per-player totals week-by-week
+    cum_mp: Dict[int, int] = defaultdict(int)
+    cum_pts: Dict[int, int] = defaultdict(int)
+    cum_gls: Dict[int, int] = defaultdict(int)
+    cum_ast: Dict[int, int] = defaultdict(int)
+    prev_ranks: Dict[str, Dict[int, int]] = {
+        "total_points": {},
+        "goals": {},
+        "assists": {},
+    }
+
+    matches_by_mw: Dict[int, List[MatchRecord]] = defaultdict(list)
+    for m in accepted_matches:
+        matches_by_mw[m.matchweek].append(m)
+
+    for mw in range(1, max_mw + 1):
+        mw_mp: Dict[int, int] = defaultdict(int)
+        mw_pts: Dict[int, int] = defaultdict(int)
+        mw_gls: Dict[int, int] = defaultdict(int)
+        mw_ast: Dict[int, int] = defaultdict(int)
+
+        for m in matches_by_mw.get(mw, []):
+            for st in stats_by_match.get(m.id, []):
+                uid = st.user_id
+                mw_mp[uid] += 1
+                mw_pts[uid] += st.total_points
+                mw_gls[uid] += st.goals
+                mw_ast[uid] += st.assists
+
+                cum_mp[uid] += 1
+                cum_pts[uid] += st.total_points
+                cum_gls[uid] += st.goals
+                cum_ast[uid] += st.assists
+
+        rows: List[Dict[str, Any]] = []
+        for p in players:
+            tid = player_to_team_id.get(p.id)
+            tname = teams_by_id[tid].name if tid and tid in teams_by_id else None
+            mp = cum_mp[p.id]
+            pts = cum_pts[p.id]
+            gls = cum_gls[p.id]
+            ast = cum_ast[p.id]
+            rows.append(
+                {
+                    "user_id": p.id,
+                    "name": p.name,
+                    "efootball_username": p.efootball_username,
+                    "team_id": tid,
+                    "team_name": tname,
+                    "matches_played": mp,
+                    "total_points": pts,
+                    "goals": gls,
+                    "assists": ast,
+                    "avg_points": round(pts / mp, 2) if mp > 0 else 0.0,
+                    "mw_matches": mw_mp[p.id],
+                    "mw_points": mw_pts[p.id],
+                    "mw_goals": mw_gls[p.id],
+                    "mw_assists": mw_ast[p.id],
+                }
+            )
+
+        # Compute rank & rank_change for all 3 leaderboards (MVP, Golden Boot, Playmaker)
+        rank_specs = {
+            "total_points": lambda r: (-r["total_points"], -r["goals"], -r["assists"], r["name"].lower()),
+            "goals": lambda r: (-r["goals"], -r["total_points"], -r["assists"], r["name"].lower()),
+            "assists": lambda r: (-r["assists"], -r["total_points"], -r["goals"], r["name"].lower()),
+        }
+        computed_ranks: Dict[str, Dict[int, Tuple[int, int]]] = {}
+        for metric, sort_fn in rank_specs.items():
+            ordered = sorted(rows, key=sort_fn)
+            metric_map: Dict[int, Tuple[int, int]] = {}
+            for idx, r in enumerate(ordered, start=1):
+                uid = r["user_id"]
+                chg = (prev_ranks[metric][uid] - idx) if uid in prev_ranks[metric] else 0
+                metric_map[uid] = (idx, chg)
+                prev_ranks[metric][uid] = idx
+            computed_ranks[metric] = metric_map
+
+        rows.sort(key=rank_specs["total_points"])
+        ranked_rows: List[Dict[str, Any]] = []
+        for r in rows:
+            uid = r["user_id"]
+            p_rank, p_chg = computed_ranks["total_points"][uid]
+            g_rank, g_chg = computed_ranks["goals"][uid]
+            a_rank, a_chg = computed_ranks["assists"][uid]
+            ranked_rows.append(
+                {
+                    "rank": p_rank,
+                    "rank_change": p_chg,
+                    "goals_rank": g_rank,
+                    "goals_rank_change": g_chg,
+                    "assists_rank": a_rank,
+                    "assists_rank_change": a_chg,
+                    **r,
+                }
+            )
+        timeline[mw] = ranked_rows
+
+    return timeline
+
+
+async def load_season_snapshot(
+    database_url: str,
+    check_season_live: bool = True,
+) -> Optional[SeasonSnapshot]:
+    """Single-burst DB read -> build in-memory SeasonSnapshot (or None if off-season)."""
+    bundle = await fetch_league_bundle(
+        database_url=database_url,
+        check_season_live=check_season_live,
+    )
+    if bundle is None:
+        return None
+    return SeasonSnapshot.from_bundle(bundle)

@@ -1,0 +1,47 @@
+# ==============================================================================
+# FANS (Phase 4) — Schedule, Feature Options, and High-RPD Flash Pipeline
+# ==============================================================================
+
+# Controls 24/7 automatic posting cadence for Fans in SchedulerEngine.
+schedule:
+  enabled: false               # Set to true once Phase 4 Fans feature is enabled
+  posts_per_week_min: 4        # Minimum randomized fan reaction posts per 7-day window
+  posts_per_week_max: 7        # Maximum randomized fan reaction posts per 7-day window
+  min_gap_hours: 12.0          # Minimum hours enforced between two Fan posts
+
+# Controls how many fan reactions & metadata are retained in StateStore.
+memory:
+  max_stored_posts: 40         # Max recent fan posts + metadata (targets, angle, format, timestamp) kept in memory
+  recent_posts_in_prompt: 3    # How many recent fan posts to include in prompt memory
+  recent_post_max_chars: 240   # Max characters kept per recent fan post snippet inside the prompt
+  store_message_text: true     # true = store fan post text + metadata; false = store metadata only
+
+# Feature-specific options read by `features/fans/feature.py`.
+options:
+  tool_rounds: 1               # Quick 1-wave team/player stat check
+  max_tool_calls_per_wave: 2   # Keep fan reactions lightweight
+
+# Uses high-RPD Flash models so frequent short fan reactions preserve Hydrogen quota for Hater Central.
+# Waterfall order per stage: Model -> API Key (`key_order`) -> Effort (`efforts`) -> Attempts (`attempts`).
+stages:
+  # Stage 1: Quick lookup of the fan's club latest result and player ratings.
+  tool:
+    key_order: [1, 2]          # Try API Key #1 first, then API Key #2
+    attempts: 2                # Total attempts per (model, key, effort)
+    backoff_sec: 2.5           # Base delay in seconds between retries
+    temperature: 0.2           # Deterministic tool selection
+    models:
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]
+
+  # Stage 2: Short 2-3 line impulsive team fan reaction grounded in club results & grudges.
+  text:
+    key_order: [1, 2]          # Exhaust listed efforts on API Key #1 before switching to API Key #2
+    attempts: 2                # Total attempts per (model, key, effort)
+    backoff_sec: 2.5           # Base retry delay in seconds
+    temperature: 1.0           # Raw emotional fan energy
+    models:
+      - model: gemini-3.6-flash
+        efforts: [MEDIUM, LOW]
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]

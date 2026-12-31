@@ -2,9 +2,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv-bot/
+.venv-commentary/
 venv/
 env/
 .env
 *.db
 *.sqlite3
-
