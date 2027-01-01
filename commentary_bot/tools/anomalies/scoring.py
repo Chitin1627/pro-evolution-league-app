@@ -258,11 +258,11 @@ def team_official_chronological(snapshot: SeasonSnapshot, team_id: int) -> List[
 
 
 def player_stats_chronological(snapshot: SeasonSnapshot, user_id: int) -> List[Tuple[MatchRecord, MatchStatRecord]]:
-    """Return `(match, stat)` sorted chronologically for accepted matches."""
+    """Return `(match, stat)` sorted chronologically for played (non-forfeit) accepted matches."""
     rows: List[Tuple[MatchRecord, MatchStatRecord]] = []
     for st in snapshot.stats_by_user.get(user_id, []):
         m = snapshot.matches_by_id.get(st.match_id)
-        if m is not None and m.status == "accepted":
+        if m is not None and m.status == "accepted" and not snapshot.is_forfeit_match(m.id):
             rows.append((m, st))
     rows.sort(key=lambda item: (item[0].matchweek, item[0].id))
     return rows

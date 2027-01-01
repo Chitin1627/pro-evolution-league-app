@@ -48,7 +48,17 @@ def query_matches_and_h2h(
             "status": m.status,
             "deadline": m.deadline.isoformat() if m.deadline else None,
         }
-        if include_box_score and m.status == "accepted":
+        is_forfeit = snapshot.is_forfeit_match(m.id)
+        if is_forfeit and m.home_score is not None and m.away_score is not None:
+            winner_t, loser_t = (ht, at) if m.home_score > m.away_score else (at, ht)
+            entry["forfeit"] = True
+            entry["forfeiting_team"] = loser_t.name if loser_t else "Unknown"
+            entry["winner_by_forfeit"] = winner_t.name if winner_t else "Unknown"
+            entry["note"] = (
+                "Admin 3-0 forfeit/walkover — zero stats recorded for both sides. "
+                "Do NOT claim players had 0 MVP points or played badly; mock the forfeiting team creatively for failing to turn up."
+            )
+        elif include_box_score and m.status == "accepted":
             box = []
             for st in snapshot.stats_by_match.get(m.id, []):
                 p = snapshot.players_by_id.get(st.user_id)

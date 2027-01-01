@@ -39,6 +39,7 @@ async def _run(
     save_image: Optional[str],
     force_text: bool,
     memory_only: bool,
+    season_id: Optional[int] = None,
 ) -> None:
     settings = Settings.from_env()
     settings.validate_required(require_telegram=send)
@@ -55,6 +56,7 @@ async def _run(
     snapshot = await load_season_snapshot(
         settings.league_database_url,
         check_season_live=not ignore_season_live,
+        season_id=season_id,
     )
     if snapshot is None:
         print("season_live is False (pass --ignore-season-live to test anyway).")
@@ -107,9 +109,20 @@ async def _run(
         msg_id: Optional[int] = None
         if send:
             sender = TelegramSender(settings.telegram_bot_token, settings.telegram_chat_id)
-            if not force_text and result.image_bytes is not None:
+            if not force_text and result.image_bytes is not None and result.audio_bytes is not None:
+                photo_id, msg_id = await sender.send_photo_with_audio_reply(
+                    result.image_bytes,
+                    result.audio_bytes,
+                    audio_caption=result.text or None,
+                    photo_filename="pundits_poster.png",
+                    audio_filename=result.audio_filename,
+                )
+                delivery_mode = "photo_audio"
+                print(f"Sent poster+audio to Telegram! photo_id={photo_id}, audio_id={msg_id}")
+            elif not force_text and result.image_bytes is not None:
                 msg_id = await sender.send_photo(result.image_bytes)
                 delivery_mode = "photo"
+                print(f"Sent to Telegram! message_id={msg_id} (mode={delivery_mode})")
             elif not force_text and result.audio_bytes is not None:
                 msg_id = await sender.send_audio(
                     result.audio_bytes,
@@ -117,10 +130,11 @@ async def _run(
                     filename=result.audio_filename,
                 )
                 delivery_mode = "audio"
+                print(f"Sent to Telegram! message_id={msg_id} (mode={delivery_mode})")
             else:
                 msg_id = await sender.send_message(result.text)
                 delivery_mode = "text"
-            print(f"Sent to Telegram! message_id={msg_id} (mode={delivery_mode})")
+                print(f"Sent to Telegram! message_id={msg_id} (mode={delivery_mode})")
 
         await state_store.record_post(
             PostRecord(
@@ -155,6 +169,7 @@ def main() -> None:
     parser.add_argument("--save-image", default=None, help="Save rendered X.com tweet PNG to path")
     parser.add_argument("--text-only", action="store_true", help="Force plain-text Telegram delivery even if tweet_card_image=true")
     parser.add_argument("--memory-only", action="store_true", help="Use in-memory StateStore instead of STATE_DATABASE_URL for this run")
+    parser.add_argument("--season", type=int, default=None, help="Optional season_id override (e.g. --season 1)")
     args = parser.parse_args()
 
     if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
@@ -171,6 +186,7 @@ def main() -> None:
             save_image=args.save_image,
             force_text=bool(args.text_only),
             memory_only=bool(args.memory_only),
+            season_id=args.season,
         )
     )
 

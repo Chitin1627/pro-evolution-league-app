@@ -22,6 +22,7 @@ STATE_DB_MAX_RETRIES = 3
 
 FEATURE_TABLES: Dict[str, str] = {
     "hater_central": "hater_central_posts",
+    "pundits": "pundits_posts",
 }
 
 HATER_CENTRAL_POSTS_DDL = """
@@ -45,6 +46,29 @@ CREATE TABLE IF NOT EXISTS hater_central_posts (
 
 CREATE INDEX IF NOT EXISTS idx_hc_posts_season_posted
     ON hater_central_posts (season_key, posted_at DESC);
+"""
+
+PUNDITS_POSTS_DDL = """
+CREATE TABLE IF NOT EXISTS pundits_posts (
+    id                  BIGSERIAL PRIMARY KEY,
+    season_key          TEXT NOT NULL,
+    matchweek           INTEGER NOT NULL,
+    message_text        TEXT NOT NULL,
+    scratchpad          TEXT,
+    primary_targets     TEXT[] NOT NULL DEFAULT '{}',
+    focal_targets       TEXT[] NOT NULL DEFAULT '{}',
+    slander_names       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    angle               TEXT NOT NULL,
+    format_style        TEXT NOT NULL,
+    tools_used          TEXT[] NOT NULL DEFAULT '{}',
+    writer_model        TEXT,
+    delivery_mode       TEXT NOT NULL DEFAULT 'audio',
+    telegram_message_id BIGINT,
+    posted_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pundits_posts_season_posted
+    ON pundits_posts (season_key, posted_at DESC);
 """
 
 
@@ -329,11 +353,12 @@ class PostgresStateStore:
         async def _init(conn: psycopg.AsyncConnection[Any]) -> None:
             async with conn.cursor() as cur:
                 await cur.execute(HATER_CENTRAL_POSTS_DDL)
+                await cur.execute(PUNDITS_POSTS_DDL)
             await conn.commit()
 
         await self._run_with_retries("ensure_schema", _init)
         self._schema_ready = True
-        logger.info("StateDB schema verified (table: hater_central_posts).")
+        logger.info("StateDB schema verified (tables: %s).", ", ".join(FEATURE_TABLES.values()))
 
     @staticmethod
     def _table_for(branch: Optional[str]) -> str:

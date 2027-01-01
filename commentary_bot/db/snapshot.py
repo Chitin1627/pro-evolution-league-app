@@ -60,6 +60,7 @@ class SeasonSnapshot:
     # Cumulative timelines keyed by upper matchweek bound `mw` (1..max_official_mw)
     standings_timeline: Dict[int, List[Dict[str, Any]]]
     player_timeline: Dict[int, List[Dict[str, Any]]]
+    forfeit_match_ids: frozenset[int] = frozenset()
 
     @classmethod
     def from_bundle(cls, bundle: LeagueBundle) -> "SeasonSnapshot":
@@ -83,6 +84,19 @@ class SeasonSnapshot:
         for st in bundle.match_stats:
             stats_by_match[st.match_id].append(st)
             stats_by_user[st.user_id].append(st)
+
+        # Admin-overridden 3-0/0-3 forfeits leave all 4 players with 0 pts / 0 G / 0 A
+        forfeit_match_ids = frozenset(
+            m.id
+            for m in accepted_matches
+            if m.home_score is not None
+            and m.away_score is not None
+            and sorted((m.home_score, m.away_score)) == [0, 3]
+            and all(
+                st.total_points == 0 and st.goals == 0 and st.assists == 0
+                for st in stats_by_match.get(m.id, ())
+            )
+        )
 
         total_matchweeks = max((m.matchweek for m in bundle.matches), default=1)
         max_official_mw = max(
@@ -125,7 +139,12 @@ class SeasonSnapshot:
             stats_by_user=dict(stats_by_user),
             standings_timeline=standings_timeline,
             player_timeline=player_timeline,
+            forfeit_match_ids=forfeit_match_ids,
         )
+
+    def is_forfeit_match(self, match_id: int) -> bool:
+        """True when a 3-0/0-3 accepted match was an admin walkover/forfeit (all 4 stats 0/0/0)."""
+        return match_id in self.forfeit_match_ids
 
     @property
     def latest_standings(self) -> List[Dict[str, Any]]:
@@ -358,11 +377,13 @@ def _build_player_timeline(
 async def load_season_snapshot(
     database_url: str,
     check_season_live: bool = True,
+    season_id: Optional[int] = None,
 ) -> Optional[SeasonSnapshot]:
     """Single-burst DB read -> build in-memory SeasonSnapshot (or None if off-season)."""
     bundle = await fetch_league_bundle(
         database_url=database_url,
         check_season_live=check_season_live,
+        season_id=season_id,
     )
     if bundle is None:
         return None

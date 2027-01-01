@@ -18,13 +18,23 @@ memory:
 
 # Feature-specific options read by `features/pundits/feature.py`.
 options:
-  speakers_per_post: 2         # Number of pundit voices debating each topic
-  max_debate_turns: 3          # Number of sequential debate turns (opening -> rebuttal -> closing verdict)
+  speakers: ["Kate", "Thierry", "Roy", "Zlatan"]  # Must match Hugging Face Pundit Voice Studio voices exactly
+  tool_rounds: 1                                  # Tool waves to gather verified match/player/team drama
+  max_tool_calls_per_wave: 4                      # Max parallel tool calls per wave
+  target_turns: [14, 20]                          # Spoken turns per studio debate (~1.5-2.5 min MP3)
+  tts:
+    provider: huggingface                         # External HF Space TTS (replaces Gemini TTS)
+    space_url: "https://proudsoda-pundit-voice-studio.hf.space"
+    endpoint: "/synthesize_script"
+    timeout_sec: 240.0                            # ZeroGPU queue + synthesis + MP3 download timeout
+    attempts: 2                                   # Retries on transient network / 5xx errors
+    backoff_sec: 4.0
 
-# Named LLM stages for Pundits (`tool` fact-check + `debate` multi-turn panel calls).
+# Named LLM stages for Pundits (`tool` stat research + `debate` JSON script generation).
 # Waterfall order per stage: Model -> API Key (`key_order`) -> Effort (`efforts`) -> Attempts (`attempts`).
+# Audio synthesis is handled by Hugging Face Pundit Voice Studio (configured in `options.tts` above).
 stages:
-  # Stage 1: Verify standings, H2H, and player splits relevant to active pundit grudges.
+  # Stage 1: Verify standings, H2H, and player splits to pick & ground the debate topic.
   tool:
     key_order: [1, 2]          # Try API Key #1 first, then API Key #2
     attempts: 2                # Total attempts per (model, key, effort)
@@ -36,14 +46,14 @@ stages:
       - model: gemini-3.6-flash
         efforts: [LOW]
 
-  # Stage 2: Multi-turn studio debate transcript & hot-take exchanges.
+  # Stage 2: Generate the full studio debate script as JSON turns in a single call for HF TTS.
   debate:
     key_order: [1, 2]          # Exhaust listed efforts on API Key #1 before switching to API Key #2
     attempts: 2                # Total attempts per (model, key, effort)
     backoff_sec: 3.0           # Base retry delay in seconds
     temperature: 0.95          # High personality contrast between clashing pundits
     models:
-      - model: gemini-4-hydrogen
+      - model: gemini-3.5-flash-lite
         efforts: [MEDIUM, LOW]
       - model: gemini-3.8-flash
         efforts: [MEDIUM, LOW]
@@ -51,20 +61,3 @@ stages:
         efforts: [MEDIUM, LOW]
       - model: gemini-3.5-flash-lite
         efforts: [LOW]
-
-  # Stage 3: Synthesize multi-speaker studio debate audio from the Stage 2 script via Gemini TTS.
-  # 3.8 models support 2-10 speakers + per-line SpeechMetadata in a single call; 3.1/2.5 fall back to <=2 speakers/chunk.
-  audio:
-    key_order: [1, 2]          # API key preference order for TTS audio calls (rotated across chunks)
-    attempts: 2                # Total attempts per (model, key) before falling back to next TTS model
-    backoff_sec: 3.0           # Base retry delay in seconds
-    timeout_sec: 120.0         # Per-attempt timeout in seconds for TTS audio synthesis
-    models:
-      - model: gemini-3.8-flash-tts
-        efforts: ["OFF"]       # TTS models do not use thinking levels ("OFF" omits thinking_config)
-      - model: gemini-3.8-flash-lite-tts
-        efforts: ["OFF"]
-      - model: gemini-3.1-flash-tts-preview
-        efforts: ["OFF"]
-      - model: gemini-2.5-flash-preview-tts
-        efforts: ["OFF"]

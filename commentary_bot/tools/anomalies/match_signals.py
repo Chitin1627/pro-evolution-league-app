@@ -41,6 +41,24 @@ def scan_match_signals(
         tot_goals = m.home_score + m.away_score
         score_str = f"{ht.name} {m.home_score}-{m.away_score} {at.name}"
 
+        # Admin-awarded 3-0 walkover/forfeit: never emit blowout or 0-MVP disasterclass signals
+        if snapshot.is_forfeit_match(m.id):
+            winner, loser = (ht, at) if m.home_score > m.away_score else (at, ht)
+            emit(
+                sig_type="deadline_dodger",
+                sig_polarity="negative",
+                bucket=BUCKET_MATCH_DRAMA,
+                target_id=f"team:{loser.name}",
+                summary=(
+                    f"MW{m.matchweek} forfeit/walkover: {loser.name} conceded a 3-0 admin forfeit "
+                    f"to {winner.name} (no stats recorded — banter {loser.name} for dodging the fixture, "
+                    f"NOT {winner.name} for having 0 MVP points)."
+                ),
+                base_score=74.0,
+                recency=recency,
+            )
+            continue
+
         # Axis 6a: Blowout Loss / Statement Win (hard floor >= 3)
         if margin >= base.blowout_margin:
             winner, loser = (ht, at) if m.home_score > m.away_score else (at, ht)

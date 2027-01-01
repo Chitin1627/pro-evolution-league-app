@@ -307,6 +307,7 @@ async def fetch_match_stats(
 async def fetch_league_bundle(
     database_url: str,
     check_season_live: bool = True,
+    season_id: Optional[int] = None,
 ) -> Optional[LeagueBundle]:
     """
     Open 1 short-lived read-only connection, fetch all active-season primitives, and close
@@ -326,7 +327,8 @@ async def fetch_league_bundle(
                     if check_season_live and not settings["season_live"]:
                         return None
 
-                    sid = int(settings.get("current_season_id", 1))
+                    sid = int(season_id) if season_id is not None else int(settings.get("current_season_id", 1))
+                    settings["loaded_season_id"] = sid
                     teams = await fetch_teams(conn, season_id=sid)
                     players = await fetch_players(conn, season_id=sid)
                     matches = await fetch_matches(conn, season_id=sid)

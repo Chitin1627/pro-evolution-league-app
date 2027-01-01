@@ -110,6 +110,25 @@ class SchedulerEngine:
                 self._failure_streaks[name] = 0
 
     async def _deliver_result(self, feature_name: str, result: FeatureResult) -> Tuple[int, str]:
+        if result.image_bytes is not None and result.audio_bytes is not None:
+            try:
+                _photo_id, audio_msg_id = await self._telegram_sender.send_photo_with_audio_reply(
+                    result.image_bytes,
+                    result.audio_bytes,
+                    audio_caption=result.text or None,
+                    photo_filename="pundits_poster.png",
+                    audio_filename=result.audio_filename,
+                )
+                return audio_msg_id, "photo_audio"
+            except Exception as exc:
+                logger.warning(
+                    "Poster+audio upload for '%s' failed (%s); falling back to plain text.",
+                    feature_name,
+                    exc,
+                )
+                msg_id = await self._telegram_sender.send_message(result.text)
+                return msg_id, "text"
+
         if result.image_bytes is not None:
             try:
                 msg_id = await self._telegram_sender.send_photo(result.image_bytes)

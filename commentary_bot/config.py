@@ -117,6 +117,8 @@ class Settings:
     quiet_hours: QuietHoursConfig
     global_min_gap_minutes: int
     inactive_season_poll_hours: float
+    hf_token: str = ""
+    pundit_tts_space_url: str = "https://proudsoda-pundit-voice-studio.hf.space"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -153,6 +155,11 @@ class Settings:
             quiet_hours=quiet_hours,
             global_min_gap_minutes=60,
             inactive_season_poll_hours=12.0,
+            hf_token=_clean_env("HF_TOKEN"),
+            pundit_tts_space_url=_clean_env(
+                "PUNDIT_TTS_SPACE_URL",
+                "https://proudsoda-pundit-voice-studio.hf.space",
+            ).rstrip("/"),
         )
 
     @property
