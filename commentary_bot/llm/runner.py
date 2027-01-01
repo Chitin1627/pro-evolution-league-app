@@ -214,16 +214,27 @@ class GeminiRunner:
         self._clients: Dict[int, genai.Client] = {
             idx: genai.Client(api_key=key_val) for idx, key_val in indexed.items()
         }
+        # Gemini TTS (`speechConfig` / `AUDIO` modality) requires `v1beta` in google-genai>=3.x.
+        self._audio_clients: Dict[int, genai.Client] = {
+            idx: genai.Client(api_key=key_val, http_options=types.HttpOptions(api_version="v1beta"))
+            for idx, key_val in indexed.items()
+        }
 
     @property
     def available_key_ids(self) -> Tuple[int, ...]:
         return tuple(self._clients.keys())
 
-    def _resolve_active_keys(self, key_order: Sequence[int]) -> List[Tuple[int, genai.Client]]:
-        resolved = [(idx, self._clients[idx]) for idx in key_order if idx in self._clients]
+    def _resolve_active_keys(
+        self,
+        key_order: Sequence[int],
+        *,
+        is_audio: bool = False,
+    ) -> List[Tuple[int, genai.Client]]:
+        pool = self._audio_clients if is_audio else self._clients
+        resolved = [(idx, pool[idx]) for idx in key_order if idx in pool]
         if resolved:
             return resolved
-        return list(self._clients.items())
+        return list(pool.items())
 
     async def _execute_waterfall(
         self,
@@ -243,7 +254,10 @@ class GeminiRunner:
         last_exc: Optional[Exception] = None
 
         for model_policy in stage_policy.models:
-            keys = self._resolve_active_keys(model_policy.key_order or stage_policy.key_order)
+            keys = self._resolve_active_keys(
+                model_policy.key_order or stage_policy.key_order,
+                is_audio=is_audio,
+            )
 
             for key_id, client in keys:
                 skip_key = False
@@ -558,10 +572,33 @@ class GeminiRunner:
         stage_policy: StagePolicy,
         voice_name: Optional[str] = None,
         multi_speaker_voices: Optional[Mapping[str, str]] = None,
+        multi_speaker_turns: Optional[Sequence[Tuple[str, str, Optional[str]]]] = None,
         stage_label: Optional[str] = None,
     ) -> bytes:
-        """Execute ONE atomic Gemini TTS audio generation turn (single-voice or multi-speaker)."""
+        """
+        Execute ONE atomic Gemini TTS audio generation turn (single-voice or multi-speaker).
+        When `multi_speaker_turns` (`[(speaker, spoken_text, optional_style), ...]`) is supplied,
+        automatically builds `Part(..., speech_metadata=SpeechMetadata(speaker, style))` payloads
+        for Gemini 3.8+ TTS models (supporting 2–10 speakers + per-line acting style) while falling
+        back cleanly to `script_text` for Gemini 2.5 TTS models.
+        """
         chosen_voice = (voice_name or stage_policy.voice or "Kore").strip()
+
+        def _build_speech_parts_content(
+            turns: Sequence[Tuple[str, str, Optional[str]]],
+        ) -> List[types.Content]:
+            parts = [
+                types.Part(
+                    text=txt,
+                    speech_metadata=types.SpeechMetadata(
+                        speaker=spk,
+                        style=(sty.strip() if sty and sty.strip() else None),
+                    ),
+                )
+                for spk, txt, sty in turns
+                if txt and txt.strip()
+            ]
+            return [types.Content(role="user", parts=parts)]
 
         async def _once(
             client: genai.Client,
@@ -569,7 +606,8 @@ class GeminiRunner:
             _thinking_level: Optional[types.ThinkingLevel],
             timeout_sec: float,
         ) -> bytes:
-            if multi_speaker_voices:
+            use_multi = bool(multi_speaker_voices and len(multi_speaker_voices) >= 2)
+            if use_multi and multi_speaker_voices is not None:
                 speaker_cfgs = [
                     types.SpeakerVoiceConfig(
                         speaker=speaker,
@@ -585,9 +623,14 @@ class GeminiRunner:
                     )
                 )
             else:
+                single_v = (
+                    next(iter(multi_speaker_voices.values()))
+                    if multi_speaker_voices and len(multi_speaker_voices) == 1
+                    else chosen_voice
+                )
                 speech_cfg = types.SpeechConfig(
                     voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=chosen_voice)
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=single_v)
                     )
                 )
 
@@ -595,14 +638,45 @@ class GeminiRunner:
                 response_modalities=["AUDIO"],
                 speech_config=speech_cfg,
             )
-            resp = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model=model_name,
-                    contents=script_text,
-                    config=cfg,
-                ),
-                timeout=timeout_sec,
+
+            prefer_parts = bool(
+                use_multi
+                and multi_speaker_turns
+                and ("3.8" in model_name or "3.9" in model_name or "4" in model_name)
             )
+            payload: Any = (
+                _build_speech_parts_content(multi_speaker_turns)
+                if prefer_parts and multi_speaker_turns is not None
+                else script_text
+            )
+
+            try:
+                resp = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=model_name,
+                        contents=payload,
+                        config=cfg,
+                    ),
+                    timeout=timeout_sec,
+                )
+            except Exception as exc:
+                # If a model (e.g. 3.1-flash-tts-preview) requires speech_metadata Parts too, auto-upgrade once
+                if (
+                    not prefer_parts
+                    and use_multi
+                    and multi_speaker_turns
+                    and "speech_metadata" in str(exc).lower()
+                ):
+                    resp = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=model_name,
+                            contents=_build_speech_parts_content(multi_speaker_turns),
+                            config=cfg,
+                        ),
+                        timeout=timeout_sec,
+                    )
+                else:
+                    raise
             return _extract_audio_bytes(resp)
 
         outcome = await self._execute_waterfall(

@@ -43,9 +43,28 @@ stages:
     backoff_sec: 3.0           # Base retry delay in seconds
     temperature: 0.95          # High personality contrast between clashing pundits
     models:
+      - model: gemini-4-hydrogen
+        efforts: [MEDIUM, LOW]
       - model: gemini-3.8-flash
-        efforts: [HIGH, MEDIUM, LOW]
+        efforts: [MEDIUM, LOW]
       - model: gemini-3.6-flash
-        efforts: [HIGH, MEDIUM, LOW]
+        efforts: [MEDIUM, LOW]
       - model: gemini-3.5-flash-lite
         efforts: [LOW]
+
+  # Stage 3: Synthesize multi-speaker studio debate audio from the Stage 2 script via Gemini TTS.
+  # 3.8 models support 2-10 speakers + per-line SpeechMetadata in a single call; 3.1/2.5 fall back to <=2 speakers/chunk.
+  audio:
+    key_order: [1, 2]          # API key preference order for TTS audio calls (rotated across chunks)
+    attempts: 2                # Total attempts per (model, key) before falling back to next TTS model
+    backoff_sec: 3.0           # Base retry delay in seconds
+    timeout_sec: 120.0         # Per-attempt timeout in seconds for TTS audio synthesis
+    models:
+      - model: gemini-3.8-flash-tts
+        efforts: ["OFF"]       # TTS models do not use thinking levels ("OFF" omits thinking_config)
+      - model: gemini-3.8-flash-lite-tts
+        efforts: ["OFF"]
+      - model: gemini-3.1-flash-tts-preview
+        efforts: ["OFF"]
+      - model: gemini-2.5-flash-preview-tts
+        efforts: ["OFF"]
