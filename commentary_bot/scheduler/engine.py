@@ -83,19 +83,19 @@ class SchedulerEngine:
         self._next_run: Dict[str, datetime] = {}
         self._failure_streaks: Dict[str, int] = {}
         self._last_any_post_at: Optional[datetime] = None
+        self._boot_pending: set[str] = set()
 
     def _init_schedules(self) -> None:
         now_ist = datetime.now(IST)
-        boot_triggered = False
         for name, feature in self._features.items():
             pipeline = feature.load_pipeline()
             sched = pipeline.schedule
             self._schedules[name] = sched
             if sched.enabled:
                 feature.validate_startup()
-                if self._settings.trigger_on_boot and not boot_triggered:
-                    slot = now_ist
-                    boot_triggered = True
+                if self._settings.trigger_on_boot:
+                    slot = now_ist + timedelta(seconds=len(self._boot_pending))
+                    self._boot_pending.add(name)
                     logger.info(
                         "TRIGGER_ON_BOOT=true: running '%s' immediately at %s",
                         feature.name,
@@ -173,7 +173,7 @@ class SchedulerEngine:
                 feature_name, target_dt = min(self._next_run.items(), key=lambda kv: kv[1])
                 now_ist = datetime.now(IST)
 
-                if self._last_any_post_at is not None:
+                if self._last_any_post_at is not None and feature_name not in self._boot_pending:
                     min_allowed = self._last_any_post_at + timedelta(
                         minutes=self._settings.global_min_gap_minutes
                     )
@@ -295,6 +295,7 @@ class SchedulerEngine:
                 custom_next_slot.strftime("%Y-%m-%d %H:%M IST"),
             )
         finally:
+            self._boot_pending.discard(feature_name)
             snapshot = None
             gc.collect()
             if custom_next_slot is not None:
