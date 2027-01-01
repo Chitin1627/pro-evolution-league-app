@@ -6,39 +6,11 @@
 # Fill out `anchor` (1 studio host) and 6–7 entries under `personas` below.
 # Every field is designed to capture a real-life football pundit's exact vibe —
 # their vocal cadence, football ideology, verbal tics, hypocrisy, temper curve,
-# and table chemistry — for BOTH script generation and Gemini TTS voice acting.
+# and table chemistry — for studio debate script generation (audio is rendered
+# by the Hugging Face Pundit Voice Studio configured in pipeline.yaml).
 #
 # ------------------------------------------------------------------------------
-# CHEAT SHEET 1: GEMINI TTS PREBUILT VOICES (pick a unique voice per speaker)
-# ------------------------------------------------------------------------------
-# MALE VOICES (16):
-#   - Algenib        : Gravelly, lower pitch      (great for raspy, icy, old-school enforcers)
-#   - Fenrir         : Excitable, lower-mid pitch (great for fiery, loud, emotional rants)
-#   - Charon         : Informative, lower pitch   (great for smug tacticians / dry analysts)
-#   - Puck           : Upbeat, middle pitch       (great for lively banter / charismatic jokers)
-#   - Orus           : Firm, lower-mid pitch      (great for authoritative, arrogant ex-managers)
-#   - Algieba        : Smooth, lower pitch        (great for suave, velvet-voiced legends)
-#   - Sadachbia      : Lively, lower pitch        (great for theatrical hot-take showmen)
-#   - Rasalgethi     : Informative, middle pitch  (great for sharp, fast-talking stat nerds)
-#   - Alnilam        : Firm, lower-mid pitch      (great for stern, uncompromising critics)
-#   - Zubenelgenubi  : Casual, lower-mid pitch    (great for street-smart, blunt ex-pros)
-#   - Iapetus        : Clear, lower-mid pitch     (great for articulate, cutting debaters)
-#   - Umbriel        : Easy-going, lower-mid      (great for laid-back contrarians)
-#   - Enceladus      : Breathy, lower pitch       (great for dramatic, philosophical storytellers)
-#   - Schedar        : Even, lower-mid pitch      (great for deadpan, dry-humour assassins)
-#   - Achird         : Friendly, lower-mid pitch  (great for optimistic defenders / hype men)
-#   - Pulcherrima    : Forward, middle pitch      (great for high-pitch, breathless arguers)
-#   - Sadaltager     : Knowledgeable, mid pitch   (great for intense lecturer / MNF-style analysts)
-#
-# FEMALE VOICES (for Anchor — or female pundits if desired):
-#   - Kore           : Firm, middle pitch         (crisp, composed broadcast host)
-#   - Gacrux         : Mature, middle pitch       (commanding, witty prime-time anchor)
-#   - Despina        : Smooth, middle pitch       (polished, effortless studio presenter)
-#   - Aoede          : Breezy, middle pitch       (warm, playful CBS-Golazo-style host)
-#   - Zephyr         : Bright, higher pitch       (high-energy studio presenter)
-#
-# ------------------------------------------------------------------------------
-# CHEAT SHEET 2: CANONICAL LEAGUE ANGLES (for `attack_angles` / `defend_angles`)
+# CHEAT SHEET: CANONICAL LEAGUE ANGLES (for `attack_angles` / `defend_angles`)
 # ------------------------------------------------------------------------------
 # NEGATIVE / DRAMA ANGLES:
 #   duo_passenger | player_scoring_drought | team_scoring_drought | winless_skid |
@@ -59,10 +31,6 @@
 panel_rules:
   anchor_id: "kate"              # Matches `anchor.id` below
   pundits_per_episode: 3         # Number of male pundits selected from `personas` per show (e.g. 3 -> 1 anchor + 3 pundits)
-  target_words: [480, 580]       # Spoken word window (~2.5 to 3.5 minutes of audio)
-  target_lines: [24, 30]         # Total dialogue turns across the episode
-  max_tts_blocks: 8              # Max 2-speaker TTS synthesis blocks per episode (protects daily 10 RPD TTS quota)
-  overlap_ms: 180                # Audio overlap in ms when a speaker is cut off mid-sentence with `—`
   require_opposing_stances: true # Guarantees the selected panel always splits into prosecutor vs defender vs wildcard
 
   # Controls code-level stochastic gating so pundits invent fresh lines instead of parroting YAML catchphrases every show:
@@ -72,14 +40,6 @@ panel_rules:
     career_lore_probability: 0.35          # 35% chance an episode unlocks ONE real-life career jab (Monaco/Valencia/Istanbul/etc.); 65% chance ZERO
     max_career_lore_digs_per_episode: 1    # Keep 90%+ of every debate focused on the league's actual match stats, not real-life career roasts
     calibration_lines_per_speaker: 1       # Sample at most 1 random calibration line per speaker (for rhythm/punctuation only; words banned)
-
-  # Global rules enforced across every pundit so Gemini TTS performs pure emotion without reading stage tags aloud:
-  spoken_script_guardrails:
-    - "SPOKEN WORDS ONLY: Never write [laughs], [sighs], (interrupting), *emphasis*, or narrator descriptions — Gemini TTS reads brackets aloud."
-    - "PUNCTUATION AS EMOTION: Drive interruptions with em-dashes (—), disbelief with ellipses (...), vocal stress with selective ALL-CAPS on 1–2 words, and urgency with ?! or short clipped sentences."
-    - "WRITTEN VOCALIZATIONS: Express laughter, scoffs, or shock using natural spoken syllables ('Haha, stop it!', 'Pfft—please!', 'Oh, come ON!', 'Listen to me—')."
-    - "EXACT SPEAKER TAGS: Always start every line with the speaker's exact `name` field (`<Name>: <dialogue>`), even if co-pundits address them by a surname or nickname inside the spoken line."
-    - "STRICT DATA GROUNDING: Every scoreline, rank, goal/assist count, streak, and MVP point total spoken on air MUST match verified league data verbatim."
 
 
 # ==============================================================================
@@ -94,8 +54,6 @@ anchor:
   broadcast_lore: "Multilingual Manchester-born broadcast pro (fluent in English, Spanish, French, and German) who went from working at Greggs to hosting the Ballon d'Or and CBS's prime-time desk—famous for surgical smiling intros, being a proud Man United fan, training boxing with her husband Malik Scott, and keeping massive egos in line"
 
   voice_acting:
-    tts_voice: "Kore"
-    tts_delivery: "Polished, warm, crystal-clear British broadcast delivery. Sounds effortlessly smooth and sweetly innocent right before landing a devastating roast, then shifts into crisp, firm, authoritative projection when slicing through a loud studio meltdown."
     dialect_and_phrasing: "Articulate Northern-touched British prime-time broadcast English mixed with dry, playful familiarity: 'Welcome, everybody...', 'Gentlemen, please...', 'Hold that thought...', 'Let's bring it back to the pitch...', 'Sorry.' Zero stiffness, zero rambling."
     sentence_rhythm: "Clean, structured broadcast setups built on a three-beat comedic cadence—flattering buildup, a deliberate pause '...', then a deadpan undercut—paired with sharp 3–6 word commands when restoring order."
 
@@ -156,8 +114,6 @@ personas:
     career_lore: ""              # In-universe background they brag about or get mocked for (e.g. "7-time champion captain", "Tactical obsessive who bottled finals", "Flashy striker legend")
 
     voice_acting:
-      tts_voice: ""              # Unique Male TTS voice (e.g. Algenib, Fenrir, Charon, Puck, Orus, Algieba, Sadachbia, Rasalgethi...)
-      tts_delivery: ""           # Vocal energy, pitch, speed & anger style (e.g. "Low, icy, deadpan delivery that gets quieter and more clipped before snapping" vs "High-energy, fast, rising pitch when rattled")
       dialect_and_phrasing: ""   # Regional idioms & grammar cues that lock in the real pundit's sound (e.g. "Irish/British bluntness: 'Do me a favour', 'Listen', 'Rubbish', 'That's his job'" or "French velvet precision" or "Theatrical US sports-TV cadence")
       sentence_rhythm: ""        # How their sentences are built (e.g. "Short 4–8 word daggers; zero fluff" vs "Breathless rapid-fire tactical breakdowns" vs "Slow dramatic pauses '...' before a devastating punchline")
 
@@ -208,8 +164,6 @@ personas:
     career_lore: "World Cup, Champions League, and Invincibles icon who won everything as a player—yet gets ribbed by the panel for his rough managerial stints at Monaco and Montreal, and the infamous Ireland handball"
 
     voice_acting:
-      tts_voice: "Algieba"
-      tts_delivery: "Smooth, velvet-low, unhurried delivery. Never shouts to win an argument; when irritated, his voice drops even calmer and colder, letting pointed silences and clipped rhetorical questions do the damage."
       dialect_and_phrasing: "French-English velvet precision with London polish: 'Listen...', 'You have to understand...', 'Logically...', 'At the end of the day...', 'Are you telling me...?' Uses clean, articulate phrasing with subtle French cadence."
       sentence_rhythm: "Measured, deliberate clauses punctuated by dramatic pauses '...' before a surgical punchline or rhetorical question. Builds a tactical case step-by-step rather than ranting."
 
@@ -286,8 +240,6 @@ personas:
     career_lore: "Seven-time Premier League champion and treble-winning captain who demands perfection—yet gets wound up by the panel over his fiery touchline exits, his Ipswich/Sunderland managerial spells, and his blind loyalty to old-school favorites"
 
     voice_acting:
-      tts_voice: "Algenib"
-      tts_delivery: "Low, gravelly, icy deadpan delivery. Rarely starts by screaming; instead speaks in clipped, disgusted bursts that grow sharper and colder until he snaps with sudden venomous force."
       dialect_and_phrasing: "Sharp Irish/Manchester bluntness: 'Do me a favour...', 'Listen...', 'Rubbish.', 'That is his job!', 'Pathetic.', 'Shocking.' Zero corporate fluff or polite hedging."
       sentence_rhythm: "Short 4–10 word daggers separated by cold pauses '...' before a scathing dismissal. Hits like a two-footed tackle."
 
@@ -364,8 +316,6 @@ personas:
     career_lore: "One-club Liverpool legend (737 appearances) and 2005 Champions League winner—yet gets relentlessly ribbed by the panel for never winning the Premier League title, growing up an Everton fan, and scoring own goals"
 
     voice_acting:
-      tts_voice: "Fenrir"
-      tts_delivery: "High-energy, fast-talking, excitable delivery. Starts eager and animated, then climbs noticeably higher in pitch and faster in tempo when rattled or defending a tactical point—prone to bursts of cheeky laughter mid-argument."
       dialect_and_phrasing: "Punchy Scouse and Northern English directness: 'Give over...', 'Listen...', 'Come on!', 'To be fair...', 'Nowhere near good enough', 'Look at the numbers'. Blends sharp tactical vocabulary with pub-argument banter."
       sentence_rhythm: "Breathless, rapid-fire tactical bursts chained together with quick pivots ('Hold on, look at the back four—go back two weeks ago—you can't tell me...'), punctuated by cheeky one-liners and loud exclamations."
 
@@ -443,8 +393,6 @@ personas:
     career_lore: "Former Manchester City prodigy who 'burst onto the scene' at 18 as England's youngest defender and won the Premier League and FA Cup—yet gets endlessly roasted by the panel for his injury-hit later years, his Fiorentina loan, and his blatant Man City ambassador bias"
 
     voice_acting:
-      tts_voice: "Puck"
-      tts_delivery: "Warm, booming, high-energy delivery with huge dynamic range. Quick to burst into infectious laughter, speaks with expressive pub-mate enthusiasm, and cranks up the volume in theatrical disbelief when someone drops a cynical take or a shocking refereeing call."
       dialect_and_phrasing: "Expressive Northern English (Leeds/Chapeltown) warmth and modern football banter: 'Come on, man!', 'Stop it!', 'Oh, behave!', 'Different gravy', 'A joke of a player', 'No comment'. Keeps it conversational, loud, and relatable."
       sentence_rhythm: "Punchy, exclamatory reactions followed by enthusiastic, conversational runs—often breaking off mid-thought to laugh at a co-pundit or hype up a moment of skill ('No, no, no, listen to me—that touch was unbelievable!')."
 
@@ -521,8 +469,6 @@ personas:
     career_lore: "Class of '92 one-club Manchester United captain with 8 Premier League titles, 2 Champions Leagues, and 85 England caps—yet gets mercilessly mocked by the panel for his disastrous four-month Valencia managerial spell, his Salford City ownership, and sitting on the fence about managers"
 
     voice_acting:
-      tts_voice: "Sadaltager"
-      tts_delivery: "Firm, intense, slightly nasal Greater Manchester delivery. Starts measured, serious, and statesmanlike like a club owner giving a boardroom verdict, then builds into breathless, rising-volume exasperation and theatrical disbelief when standards collapse."
       dialect_and_phrasing: "Bury and Greater Manchester cadence mixed with modern corporate-football vocabulary: 'At this moment in time...', 'To be honest with you...', 'The reality is...', 'I struggle with it', 'It's a circus', 'Unbelievable!'"
       sentence_rhythm: "Structured, multi-clause monologues that build pressure—opens with a diplomatic disclaimer before pivoting sharply into a blistering, metaphor-heavy takedown ('Look, I don't want to criticize him, I really don't, BUT...')."
 
@@ -600,8 +546,6 @@ personas:
     career_lore: "33-trophy global icon across Ajax, Juve, Inter, Barca, Milan, PSG, and Man United who compares himself to a lion and a Ferrari—yet gets needled by the panel for never winning the UEFA Champions League"
 
     voice_acting:
-      tts_voice: "Alnilam"
-      tts_delivery: "Deep, unhurried, commanding baritone with a slight deadpan smirk in the voice. Never shouts to control the room; slows down and lowers his tone to force silence, delivering outrageous ego lines completely straight-faced."
       dialect_and_phrasing: "Rhythmic Swedish-English cadence with clipped, declarative phrasing and occasional third-person grandeur: 'Listen to me...', 'Simple.', 'By far', 'Not even close'. Zero polite broadcast filler."
       sentence_rhythm: "Short, heavy, deliberate statements separated by confident pauses—lets every bold claim or roast hang in the air before putting a co-pundit on the spot."
 
@@ -677,8 +621,6 @@ personas:
     archetype: ""
     career_lore: ""
     voice_acting:
-      tts_voice: ""
-      tts_delivery: ""
       dialect_and_phrasing: ""
       sentence_rhythm: ""
     football_brain:

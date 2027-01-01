@@ -211,9 +211,12 @@ class SchedulerEngine:
         custom_next_slot: Optional[datetime] = None
 
         try:
+            supports_prev = feature_name in ("hater_central", "pundits")
             snapshot = await load_season_snapshot(
                 self._settings.league_database_url,
                 check_season_live=True,
+                allow_previous_season_fallback=supports_prev,
+                include_previous_season=supports_prev,
             )
             if snapshot is None:
                 logger.info(

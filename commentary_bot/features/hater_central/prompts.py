@@ -1,6 +1,7 @@
 """Hater Central-specific Stage 1 researcher prompts, Stage 2 writer brief builders, and JSON output schema."""
 
-from typing import Any, Dict, Mapping, Sequence, Tuple
+import json
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from commentary_bot.llm.prompts import (
     format_candidate_leads_block,
@@ -65,10 +66,21 @@ def build_stage1_research_brief(
     candidate_leads: Sequence[Dict[str, Any]],
     excluded_targets: Sequence[str],
     excluded_angles: Sequence[str],
+    *,
+    is_off_season: bool = False,
+    loaded_season_id: Optional[int] = None,
 ) -> str:
     """Lean Stage 1 brief: omits FORMAT ROTATION and RECENT POSTS to save tokens and keep focus on data."""
+    if is_off_season:
+        season_label = f"Season {loaded_season_id} " if loaded_season_id else ""
+        header = (
+            f"OFF-SEASON MODE — No active season is live right now. Using previous completed "
+            f"{season_label}data (latest completed matchweek: MW{max_official_mw})."
+        )
+    else:
+        header = f"Current active matchweek: MW{current_matchweek} (latest completed matchweek: MW{max_official_mw})."
     parts = [
-        f"Current active matchweek: MW{current_matchweek} (latest completed matchweek: MW{max_official_mw}).",
+        header,
         format_candidate_leads_block(candidate_leads),
     ]
     cooldown = format_cooldown_block(excluded_targets, excluded_angles)
@@ -87,10 +99,22 @@ def build_stage2_writer_brief(
     recent_posts: Sequence[str],
     recent_slander_names: Mapping[str, str],
     dossier: Sequence[Dict[str, Any]],
+    *,
+    is_off_season: bool = False,
+    loaded_season_id: Optional[int] = None,
+    previous_season_ref: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Complete Stage 2 brief: FORMAT ROTATION + COOLDOWN + RECENT POSTS + SLANDER NAMES (Option B) + VERIFIED DATA."""
+    if is_off_season:
+        season_label = f"Season {loaded_season_id} " if loaded_season_id else ""
+        header = (
+            f"OFF-SEASON MODE — No active season is live right now. Roast from the completed "
+            f"{season_label}data below as normal (latest completed matchweek: MW{max_official_mw})."
+        )
+    else:
+        header = f"Current active matchweek: MW{current_matchweek} (latest completed matchweek: MW{max_official_mw})."
     parts = [
-        f"Current active matchweek: MW{current_matchweek} (latest completed matchweek: MW{max_official_mw}).",
+        header,
         format_candidate_leads_block(candidate_leads),
     ]
     if preferred_format:
@@ -118,4 +142,13 @@ def build_stage2_writer_brief(
             ),
         )
     )
+    if not is_off_season and previous_season_ref:
+        prev_json = json.dumps(previous_season_ref, ensure_ascii=False, separators=(",", ":"))
+        parts.append(
+            "PREVIOUS SEASON REFERENCE (CALLBACK / PASSING COMMENT ONLY):\n"
+            "An active season IS live right now. Do NOT make previous-season stats the main topic of focus. "
+            "Use this data ONLY as a brief reference, comparison, or passing callback when relevant to the current roast. "
+            "Previous-season table rows and fixtures are included ONLY for teams whose 2-player roster is unchanged from last season.\n"
+            f"{prev_json}"
+        )
     return "\n\n".join(parts)

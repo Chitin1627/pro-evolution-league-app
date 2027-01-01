@@ -61,6 +61,7 @@ class SeasonSnapshot:
     standings_timeline: Dict[int, List[Dict[str, Any]]]
     player_timeline: Dict[int, List[Dict[str, Any]]]
     forfeit_match_ids: frozenset[int] = frozenset()
+    previous_snapshot: Optional["SeasonSnapshot"] = None
 
     @classmethod
     def from_bundle(cls, bundle: LeagueBundle) -> "SeasonSnapshot":
@@ -109,13 +110,22 @@ class SeasonSnapshot:
             players_by_id=players_by_id,
             max_mw=max_official_mw,
         )
+        # Exclude admin 3-0/0-3 forfeits (0/0/0 for all 4 players) from player timelines & stats;
+        # they still remain in `standings_timeline` (table points) and `match_tools` (as forfeits).
+        played_matches = [m for m in accepted_matches if m.id not in forfeit_match_ids]
         player_timeline = _build_player_timeline(
             players=bundle.players,
             player_to_team_id=player_to_team_id,
             teams_by_id=teams_by_id,
-            accepted_matches=accepted_matches,
+            accepted_matches=played_matches,
             stats_by_match=stats_by_match,
             max_mw=max_official_mw,
+        )
+
+        previous_snapshot = (
+            cls.from_bundle(bundle.previous_bundle)
+            if bundle.previous_bundle is not None
+            else None
         )
 
         return cls(
@@ -140,6 +150,7 @@ class SeasonSnapshot:
             standings_timeline=standings_timeline,
             player_timeline=player_timeline,
             forfeit_match_ids=forfeit_match_ids,
+            previous_snapshot=previous_snapshot,
         )
 
     def is_forfeit_match(self, match_id: int) -> bool:
@@ -374,16 +385,114 @@ def _build_player_timeline(
     return timeline
 
 
+def build_previous_season_reference(snapshot: SeasonSnapshot) -> Optional[Dict[str, Any]]:
+    """
+    Build a compact previous-season callback payload when an active season is live:
+    - Always includes previous-season player stats (MVP points, goals, assists, rank).
+    - Includes previous-season table row and fixtures ONLY for teams whose 2-player roster
+      is identical to the current active season.
+    """
+    prev = snapshot.previous_snapshot
+    if prev is None or not snapshot.season_live:
+        return None
+
+    prev_players_raw = prev.player_timeline.get(prev.max_official_mw, [])
+    current_player_ids = {p.id for p in snapshot.players}
+    players_ref: List[Dict[str, Any]] = []
+    for row in prev_players_raw:
+        uid = int(row.get("user_id", 0))
+        if current_player_ids and uid not in current_player_ids:
+            continue
+        players_ref.append(
+            {
+                "player_name": row.get("name"),
+                "team_name": row.get("team_name"),
+                "prev_rank": row.get("rank"),
+                "points": row.get("total_points", 0),
+                "goals": row.get("goals", 0),
+                "assists": row.get("assists", 0),
+                "matches": row.get("matches_played", 0),
+            }
+        )
+
+    prev_team_by_roster = {
+        frozenset((t.player1_id, t.player2_id)): t for t in prev.teams
+    }
+    prev_table_by_tid = {int(r["team_id"]): r for r in prev.latest_standings}
+
+    unchanged_teams_ref: List[Dict[str, Any]] = []
+    for cur_team in snapshot.teams:
+        roster = frozenset((cur_team.player1_id, cur_team.player2_id))
+        prev_team = prev_team_by_roster.get(roster)
+        if prev_team is None:
+            continue
+        table_row = prev_table_by_tid.get(prev_team.id)
+        fixtures: List[Dict[str, Any]] = []
+        for m in prev.official_matches:
+            if m.home_team_id != prev_team.id and m.away_team_id != prev_team.id:
+                continue
+            is_home = m.home_team_id == prev_team.id
+            opp_id = m.away_team_id if is_home else m.home_team_id
+            opp_team = prev.teams_by_id.get(opp_id)
+            gf = m.home_score if is_home else m.away_score
+            ga = m.away_score if is_home else m.home_score
+            if gf is None or ga is None:
+                continue
+            result = "W" if gf > ga else ("D" if gf == ga else "L")
+            fixtures.append(
+                {
+                    "mw": m.matchweek,
+                    "opp": opp_team.name if opp_team else str(opp_id),
+                    "score": f"{gf}-{ga}",
+                    "res": result,
+                }
+            )
+
+        team_entry: Dict[str, Any] = {
+            "team_name": cur_team.name,
+            "previous_team_name": prev_team.name,
+        }
+        if table_row is not None:
+            team_entry["prev_table"] = {
+                "pos": table_row.get("position"),
+                "played": table_row.get("played"),
+                "w": table_row.get("won"),
+                "d": table_row.get("drawn"),
+                "l": table_row.get("lost"),
+                "gf": table_row.get("goals_for"),
+                "ga": table_row.get("goals_against"),
+                "gd": table_row.get("goal_difference"),
+                "pts": table_row.get("points"),
+            }
+        if fixtures:
+            team_entry["prev_fixtures"] = fixtures
+        unchanged_teams_ref.append(team_entry)
+
+    if not players_ref and not unchanged_teams_ref:
+        return None
+
+    return {
+        "season_id": prev.settings.get("loaded_season_id"),
+        "players": players_ref,
+        "unchanged_roster_teams": unchanged_teams_ref,
+    }
+
+
 async def load_season_snapshot(
     database_url: str,
     check_season_live: bool = True,
     season_id: Optional[int] = None,
+    *,
+    allow_previous_season_fallback: bool = False,
+    include_previous_season: bool = False,
 ) -> Optional[SeasonSnapshot]:
-    """Single-burst DB read -> build in-memory SeasonSnapshot (or None if off-season)."""
+    """Single-burst DB read -> build in-memory SeasonSnapshot (or None if off-season and no fallback)."""
     bundle = await fetch_league_bundle(
         database_url=database_url,
         check_season_live=check_season_live,
         season_id=season_id,
+        allow_previous_season_fallback=allow_previous_season_fallback,
+        include_previous_season=include_previous_season,
     )
     if bundle is None:
         return None

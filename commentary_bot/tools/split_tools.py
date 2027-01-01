@@ -74,6 +74,8 @@ def query_splits_and_chemistry(
 
         splits: Dict[int, Dict[str, Any]] = {}
         for m in snapshot.accepted_matches:
+            if snapshot.is_forfeit_match(m.id):
+                continue
             if own_tid not in (m.home_team_id, m.away_team_id):
                 continue
             opp_id = m.away_team_id if m.home_team_id == own_tid else m.home_team_id

@@ -1,6 +1,6 @@
 """Global environment configuration, IST timezone, indexed Gemini API key pool, and quiet hours."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta, timezone, tzinfo
 import os
 from pathlib import Path
@@ -81,6 +81,40 @@ def _parse_indexed_api_keys() -> Dict[int, str]:
     return dict(sorted(keys.items()))
 
 
+def _parse_indexed_hf_tokens() -> Dict[int, str]:
+    """
+    Collect numbered Hugging Face tokens into `{1: tok1, 2: tok2, 3: tok3, ...}`.
+    Supports:
+    - `HF_TOKEN_1`, `HF_TOKEN_2`, `HF_TOKEN_3`, ...
+    - `HF_TOKEN` (single token or comma-separated list)
+    """
+    tokens: Dict[int, str] = {}
+
+    tok_pattern = re.compile(r"^HF_TOKEN_(\d+)$")
+    for env_name in sorted(os.environ.keys()):
+        match = tok_pattern.match(env_name)
+        if not match:
+            continue
+        idx = int(match.group(1))
+        val = _clean_env(env_name)
+        if idx >= 1 and _is_valid_key(val):
+            tokens[idx] = val
+
+    raw_primary = _clean_env("HF_TOKEN")
+    if raw_primary:
+        parts = [p.strip().strip("'\"") for p in raw_primary.split(",") if _is_valid_key(p.strip().strip("'\""))]
+        next_idx = 1
+        for part in parts:
+            if part in tokens.values():
+                continue
+            while next_idx in tokens:
+                next_idx += 1
+            tokens[next_idx] = part
+            next_idx += 1
+
+    return dict(sorted(tokens.items()))
+
+
 def _normalize_postgres_url(url: str) -> str:
     """Normalize SQLAlchemy / Heroku Postgres schemes so raw libpq/psycopg connects cleanly."""
     if not url:
@@ -118,6 +152,7 @@ class Settings:
     global_min_gap_minutes: int
     inactive_season_poll_hours: float
     hf_token: str = ""
+    hf_tokens: Dict[int, str] = field(default_factory=dict)
     pundit_tts_space_url: str = "https://proudsoda-pundit-voice-studio.hf.space"
 
     @classmethod
@@ -144,6 +179,8 @@ class Settings:
         trigger_boot_raw = _clean_env("TRIGGER_ON_BOOT", "false").lower()
         trigger_on_boot = trigger_boot_raw in ("1", "true", "yes", "on")
 
+        hf_tokens = _parse_indexed_hf_tokens()
+        primary_hf_token = next(iter(hf_tokens.values()), "")
         return cls(
             telegram_bot_token=_clean_env("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=parsed_chat_id,
@@ -155,7 +192,8 @@ class Settings:
             quiet_hours=quiet_hours,
             global_min_gap_minutes=60,
             inactive_season_poll_hours=12.0,
-            hf_token=_clean_env("HF_TOKEN"),
+            hf_token=primary_hf_token,
+            hf_tokens=hf_tokens,
             pundit_tts_space_url=_clean_env(
                 "PUNDIT_TTS_SPACE_URL",
                 "https://proudsoda-pundit-voice-studio.hf.space",

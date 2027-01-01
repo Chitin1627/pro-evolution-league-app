@@ -4,13 +4,15 @@
 
 # Controls 24/7 automatic posting cadence for Pundits in SchedulerEngine.
 schedule:
-  enabled: false               # Set to true once Phase 3 Pundits feature is enabled
-  posts_per_week_min: 1        # Minimum randomized studio debate posts per 7-day window
-  posts_per_week_max: 3        # Maximum randomized studio debate posts per 7-day window
+  enabled: true                # Master switch: true = scheduled in 24/7 loop; false = disabled
+  posts_per_week_min: 2        # Minimum randomized studio debate posts per 7-day window
+  posts_per_week_max: 2        # Maximum randomized studio debate posts per 7-day window
   min_gap_hours: 36.0          # Minimum hours enforced between two Pundit panel posts
 
 # Controls how many pundit debates & metadata are retained in StateStore.
 memory:
+  avoid_last_n_targets: 2      # Skip players/teams that were the main focus in the last N debates (passing mentions allowed)
+  avoid_last_n_angles: 2       # Skip canonical topic angles used in the last N debates
   max_stored_posts: 20         # Max recent debates + metadata (targets, angle, format, timestamp) kept in memory
   recent_posts_in_prompt: 3    # How many recent debate summaries to include in prompt memory
   recent_post_max_chars: 380   # Max characters kept per recent post snippet inside the prompt
@@ -53,7 +55,7 @@ stages:
     backoff_sec: 3.0           # Base retry delay in seconds
     temperature: 0.95          # High personality contrast between clashing pundits
     models:
-      - model: gemini-3.5-flash-lite
+      - model: gemini-4-hydrogen
         efforts: [MEDIUM, LOW]
       - model: gemini-3.8-flash
         efforts: [MEDIUM, LOW]

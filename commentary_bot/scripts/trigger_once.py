@@ -53,10 +53,13 @@ async def _run(
     feature = features[feature_name]
     feature.validate_startup()
 
+    supports_prev = feature_name in ("hater_central", "pundits")
     snapshot = await load_season_snapshot(
         settings.league_database_url,
         check_season_live=not ignore_season_live,
         season_id=season_id,
+        allow_previous_season_fallback=supports_prev,
+        include_previous_season=supports_prev,
     )
     if snapshot is None:
         print("season_live is False (pass --ignore-season-live to test anyway).")

@@ -71,6 +71,7 @@ class LeagueBundle:
     players: List[PlayerRecord]
     matches: List[MatchRecord]
     match_stats: List[MatchStatRecord]
+    previous_bundle: Optional["LeagueBundle"] = None
 
 
 def _utc_or_none(dt: Optional[datetime]) -> Optional[datetime]:
@@ -304,15 +305,57 @@ async def fetch_match_stats(
     ]
 
 
+async def fetch_previous_season_id(
+    conn: psycopg.AsyncConnection[Any],
+    current_season_id: int,
+) -> Optional[int]:
+    """Return the most recent season ID prior to `current_season_id`, if any exists."""
+    try:
+        cur = await conn.execute(
+            """
+            SELECT s.id
+            FROM public.seasons s
+            WHERE s.id <> %s
+              AND EXISTS (SELECT 1 FROM public.teams t WHERE t.season_id = s.id)
+            ORDER BY s.season_number DESC, s.id DESC
+            LIMIT 1;
+            """,
+            (int(current_season_id),),
+        )
+        row = await cur.fetchone()
+        if row is not None:
+            return int(row[0])
+    except Exception:
+        # Fallback if `public.seasons` is unavailable or differently structured
+        pass
+
+    cur = await conn.execute(
+        """
+        SELECT DISTINCT season_id
+        FROM public.teams
+        WHERE season_id < %s
+        ORDER BY season_id DESC
+        LIMIT 1;
+        """,
+        (int(current_season_id),),
+    )
+    row = await cur.fetchone()
+    return int(row[0]) if row is not None else None
+
+
 async def fetch_league_bundle(
     database_url: str,
     check_season_live: bool = True,
     season_id: Optional[int] = None,
+    *,
+    allow_previous_season_fallback: bool = False,
+    include_previous_season: bool = False,
 ) -> Optional[LeagueBundle]:
     """
-    Open 1 short-lived read-only connection, fetch all active-season primitives, and close
-    immediately so NeonDB scales to zero. Retries transient NeonDB cold-start errors.
-    Returns `None` if `season_live` is False.
+    Open 1 short-lived read-only connection, fetch active-season primitives (and optionally
+    previous-season reference / off-season fallback), and close immediately so NeonDB scales
+    to zero. Retries transient NeonDB cold-start errors.
+    Returns `None` if `season_live` is False and `allow_previous_season_fallback` is False.
     """
     last_exc: Optional[Exception] = None
     for attempt in range(1, DB_MAX_RETRIES + 1):
@@ -324,23 +367,74 @@ async def fetch_league_bundle(
             ) as conn:
                 async def _read_all() -> Optional[LeagueBundle]:
                     settings = await fetch_settings(conn)
-                    if check_season_live and not settings["season_live"]:
-                        return None
+                    current_sid = (
+                        int(season_id)
+                        if season_id is not None
+                        else int(settings.get("current_season_id", 1))
+                    )
+                    using_previous = False
+                    sid = current_sid
 
-                    sid = int(season_id) if season_id is not None else int(settings.get("current_season_id", 1))
+                    if check_season_live and not settings["season_live"]:
+                        if not allow_previous_season_fallback:
+                            return None
+                        # Prefer current season only if it already has completed official matches;
+                        # otherwise step back to the previous completed season.
+                        cur_matches = await fetch_matches(conn, season_id=current_sid)
+                        has_official_matches = any(
+                            m.status in ("accepted", "auto_drawn") for m in cur_matches
+                        )
+                        if has_official_matches:
+                            sid = current_sid
+                        else:
+                            prev_sid = await fetch_previous_season_id(conn, current_sid)
+                            if prev_sid is not None:
+                                sid = prev_sid
+                                using_previous = True
+                            elif await fetch_teams(conn, season_id=current_sid):
+                                sid = current_sid
+                            else:
+                                return None
+
                     settings["loaded_season_id"] = sid
+                    settings["using_previous_season"] = using_previous
                     teams = await fetch_teams(conn, season_id=sid)
                     players = await fetch_players(conn, season_id=sid)
                     matches = await fetch_matches(conn, season_id=sid)
                     match_stats = await fetch_match_stats(
                         conn, accepted_only=True, season_id=sid
                     )
+
+                    previous_bundle: Optional[LeagueBundle] = None
+                    if include_previous_season and not using_previous:
+                        prev_sid = await fetch_previous_season_id(conn, sid)
+                        if prev_sid is not None:
+                            prev_settings = dict(settings)
+                            prev_settings["loaded_season_id"] = prev_sid
+                            prev_settings["season_live"] = False
+                            prev_settings["using_previous_season"] = True
+                            prev_teams = await fetch_teams(conn, season_id=prev_sid)
+                            if prev_teams:
+                                prev_players = await fetch_players(conn, season_id=prev_sid)
+                                prev_matches = await fetch_matches(conn, season_id=prev_sid)
+                                prev_stats = await fetch_match_stats(
+                                    conn, accepted_only=True, season_id=prev_sid
+                                )
+                                previous_bundle = LeagueBundle(
+                                    settings=prev_settings,
+                                    teams=prev_teams,
+                                    players=prev_players,
+                                    matches=prev_matches,
+                                    match_stats=prev_stats,
+                                )
+
                     return LeagueBundle(
                         settings=settings,
                         teams=teams,
                         players=players,
                         matches=matches,
                         match_stats=match_stats,
+                        previous_bundle=previous_bundle,
                     )
 
                 return await asyncio.wait_for(_read_all(), timeout=20.0)

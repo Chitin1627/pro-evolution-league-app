@@ -1,6 +1,6 @@
 """Phase 3: Pundit Studio Debate — League Tools -> Gemini JSON Script -> Hugging Face Voice Studio MP3."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
@@ -12,7 +12,7 @@ from google.genai import types
 import yaml
 
 from commentary_bot.config import Settings
-from commentary_bot.db.snapshot import SeasonSnapshot
+from commentary_bot.db.snapshot import SeasonSnapshot, build_previous_season_reference
 from commentary_bot.db.state_store import StateStore
 from commentary_bot.delivery.hf_tts import (
     DEFAULT_ALLOWED_SPEAKERS,
@@ -28,12 +28,193 @@ from commentary_bot.features.pundits.poster_card import (
 )
 from commentary_bot.llm.prompts import format_recent_posts_block
 from commentary_bot.llm.runner import GeminiRunner
-from commentary_bot.tools.anomaly_tools import scan_anomalies
+from commentary_bot.tools.anomaly_tools import (
+    BUCKET_MATCH_DRAMA,
+    BUCKET_PLAYER_SPLITS,
+    BUCKET_TEAM_TRENDS,
+    CANONICAL_NEGATIVE_ANGLES,
+    CANONICAL_POSITIVE_ANGLES,
+    normalize_canonical_angle,
+    scan_anomalies,
+)
 from commentary_bot.tools.registry import build_gemini_tools
 
 logger = logging.getLogger(__name__)
 
 PERSONAS_PATH = Path(__file__).resolve().parent / "personas.yaml"
+
+ALL_CANONICAL_ANGLES = frozenset(CANONICAL_NEGATIVE_ANGLES) | frozenset(CANONICAL_POSITIVE_ANGLES)
+STORYLINE_BUCKETS: Tuple[str, ...] = (
+    BUCKET_MATCH_DRAMA,
+    BUCKET_PLAYER_SPLITS,
+    BUCKET_TEAM_TRENDS,
+)
+
+
+def _build_upcoming_fixture_leads(snapshot: SeasonSnapshot, *, limit: int = 3) -> List[Dict[str, Any]]:
+    """
+    Build up to `limit` exciting upcoming unplayed fixture previews for the closing ~1/4
+    segment of a pundit debate during an active season.
+    Flags rival rematches, title/close-race clashes, and best-vs-best / worst-vs-worst player duels.
+    """
+    if not snapshot.season_live:
+        return []
+
+    unplayed = [
+        m
+        for m in snapshot.matches
+        if m.status not in {"accepted", "auto_drawn"}
+    ]
+    if not unplayed:
+        return []
+
+    cur_mw = snapshot.current_matchweek
+    window = [m for m in unplayed if m.matchweek in (cur_mw, cur_mw + 1)]
+    if not window:
+        next_mw = min(m.matchweek for m in unplayed)
+        window = [m for m in unplayed if m.matchweek == next_mw]
+
+    table_by_tid = {int(r["team_id"]): r for r in snapshot.latest_standings}
+    player_rows = snapshot.player_timeline.get(snapshot.max_official_mw, [])
+    player_by_uid = {int(r["user_id"]): r for r in player_rows}
+    num_teams = max(1, len(snapshot.teams))
+    num_players = max(1, len(player_rows))
+
+    def _player_brief(uid: int) -> Dict[str, Any]:
+        row = player_by_uid.get(uid) or {}
+        p = snapshot.players_by_id.get(uid)
+        return {
+            "name": row.get("name") or (p.name if p else str(uid)),
+            "mvp_rank": row.get("rank"),
+            "points": row.get("total_points", 0),
+            "goals": row.get("goals", 0),
+            "assists": row.get("assists", 0),
+        }
+
+    leads: List[Dict[str, Any]] = []
+    for m in window:
+        home = snapshot.teams_by_id.get(m.home_team_id)
+        away = snapshot.teams_by_id.get(m.away_team_id)
+        if not home or not away:
+            continue
+
+        h_row = table_by_tid.get(m.home_team_id) or {}
+        a_row = table_by_tid.get(m.away_team_id) or {}
+        h_pos = int(h_row.get("position", num_teams))
+        a_pos = int(a_row.get("position", num_teams))
+        h_pts = int(h_row.get("points", 0))
+        a_pts = int(a_row.get("points", 0))
+        pts_gap = abs(h_pts - a_pts)
+
+        h_players = [_player_brief(home.player1_id), _player_brief(home.player2_id)]
+        a_players = [_player_brief(away.player1_id), _player_brief(away.player2_id)]
+
+        h_ranks = [int(p["mvp_rank"]) for p in h_players if p.get("mvp_rank") is not None]
+        a_ranks = [int(p["mvp_rank"]) for p in a_players if p.get("mvp_rank") is not None]
+        top_cutoff = max(2, num_players // 4)
+        bot_cutoff = max(top_cutoff + 1, num_players - max(2, num_players // 4) + 1)
+
+        prior_h2h_matches = [
+            om
+            for om in snapshot.official_matches
+            if {om.home_team_id, om.away_team_id} == {m.home_team_id, m.away_team_id}
+        ]
+        prior_h2h_scores = [
+            f"MW{om.matchweek} {snapshot.teams_by_id[om.home_team_id].name} {om.home_score}-{om.away_score} {snapshot.teams_by_id[om.away_team_id].name}"
+            for om in prior_h2h_matches
+            if om.home_score is not None and om.away_score is not None
+        ]
+
+        tags: List[str] = []
+        bonus = 0.0
+        if h_pos <= max(2, num_teams // 2) and a_pos <= max(2, num_teams // 2):
+            tags.append("top_of_table_clash")
+            bonus += 18.0
+        if h_pos > max(1, num_teams // 2) and a_pos > max(1, num_teams // 2):
+            tags.append("bottom_battle")
+            bonus += 10.0
+        if h_ranks and a_ranks and min(h_ranks) <= top_cutoff and min(a_ranks) <= top_cutoff:
+            tags.append("best_players_duel")
+            bonus += 14.0
+        if h_ranks and a_ranks and max(h_ranks) >= bot_cutoff and max(a_ranks) >= bot_cutoff:
+            tags.append("worst_players_duel")
+            bonus += 10.0
+        if prior_h2h_matches:
+            tags.append("rival_rematch")
+            bonus += 12.0
+        if pts_gap <= 3:
+            tags.append("close_points_race")
+            bonus += 8.0
+        if m.matchweek == cur_mw:
+            bonus += 8.0
+
+        severity = round(min(99.0, 45.0 + bonus), 1)
+        leads.append(
+            {
+                "matchweek": m.matchweek,
+                "home_team": home.name,
+                "home_pos": h_pos,
+                "home_pts": h_pts,
+                "home_players": h_players,
+                "away_team": away.name,
+                "away_pos": a_pos,
+                "away_pts": a_pts,
+                "away_players": a_players,
+                "tags": tags or ["upcoming_fixture"],
+                "prior_h2h": prior_h2h_scores,
+                "severity": severity,
+            }
+        )
+
+    leads.sort(key=lambda item: float(item.get("severity", 0.0)), reverse=True)
+    return leads[:limit]
+
+
+def _is_target_excluded(target_id: str, excluded_prefixed: set[str], excluded_team_names: set[str]) -> bool:
+    """
+    Compare canonical prefixed keys (`team:<name>` vs `player:<name>`, case-insensitive)
+    so teams and players never collide. Only `match:` leads check team-name substrings.
+    """
+    if not target_id or not excluded_prefixed:
+        return False
+    low = target_id.strip().lower()
+    if low in excluded_prefixed:
+        return True
+    if low.startswith("match:") and excluded_team_names:
+        return any(t_name in low for t_name in excluded_team_names if len(t_name) >= 3)
+    return False
+
+
+def _pick_lead_from_buckets(leads: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Select 1 lead by first sampling 1 weighted representative per non-empty Storyline Bucket,
+    then picking among those representatives (weighted by severity). Prevents high-volume
+    buckets from drowning out other debate storylines.
+    """
+    if not leads:
+        return None
+
+    def _weight(item: Dict[str, Any]) -> float:
+        return max(1.0, float(item.get("severity", 50.0)))
+
+    by_bucket: Dict[str, List[Dict[str, Any]]] = {b: [] for b in STORYLINE_BUCKETS}
+    overflow: List[Dict[str, Any]] = []
+    for lead in leads:
+        b = str(lead.get("bucket") or "")
+        if b in by_bucket:
+            by_bucket[b].append(lead)
+        else:
+            overflow.append(lead)
+
+    representatives: List[Dict[str, Any]] = []
+    for b in STORYLINE_BUCKETS:
+        pool = by_bucket[b]
+        if not pool:
+            continue
+        representatives.append(random.choices(pool, weights=[_weight(item) for item in pool], k=1)[0])
+
+    final_pool = representatives or overflow or list(leads)
+    return random.choices(final_pool, weights=[_weight(item) for item in final_pool], k=1)[0]
 
 RESEARCHER_SYSTEM_PROMPT = """You are a football studio producer researching the single hottest, most debate-worthy storyline from verified eFootball league data.
 Call tools in parallel to inspect match scores, 2v2 duo splits, player timelines, standings, and head-to-head trends around the candidate lead(s).
@@ -147,6 +328,12 @@ def _build_debate_prompts(
     target_turns: Tuple[int, int],
     *,
     allow_lore_target: Optional[str],
+    excluded_targets: Sequence[str] = (),
+    excluded_angles: Sequence[str] = (),
+    is_off_season: bool = False,
+    loaded_season_id: Optional[int] = None,
+    previous_season_ref: Optional[Dict[str, Any]] = None,
+    upcoming_fixtures: Sequence[Dict[str, Any]] = (),
 ) -> Tuple[str, str]:
     min_turns, max_turns = target_turns
     cast_brief = _format_cast_brief(anchor, pundits, allow_lore_target=allow_lore_target)
@@ -155,6 +342,19 @@ def _build_debate_prompts(
     recent_block = format_recent_posts_block(recent_posts)
     if recent_block:
         recent_block = "\n\n" + recent_block + "\n(Do NOT repeat the same topic framing or jokes.)"
+
+    cooldown_lines: List[str] = []
+    if excluded_targets:
+        cooldown_lines.append(f"- Main-focus targets from the last debates: {', '.join(excluded_targets)}")
+    if excluded_angles:
+        cooldown_lines.append(f"- Topic angles from the last debates: {', '.join(excluded_angles)}")
+    cooldown_block = ""
+    if cooldown_lines:
+        cooldown_block = (
+            "\n\nRECENT MAIN-FOCUS COOLDOWN (you MAY mention these players/teams in passing for context, "
+            "comparison, or callbacks, but do NOT make them the main focus of this debate):\n"
+            + "\n".join(cooldown_lines)
+        )
 
     lore_rule = (
         f"At most ONE brief career jab is allowed across the entire show (only toward {allow_lore_target})."
@@ -183,17 +383,49 @@ STRICT TTS & GROUNDING RULES:
 4. `text`: SPOKEN WORDS ONLY.
    - NO `[laughs]`, `(sighs)`, `*emphasis*`, or stage directions.
    - NO ellipses (`...`), em-dashes (`—`), double hyphens (`--`), or hyphens inside names/scores (use commas, periods, and write `six zero` instead of `six-zero` so TTS does not pause awkwardly).
+   - NO ALL-CAPS words for team/player names or emphasis inside `turns[].text` (write `Not Paid Enough` instead of `NOT PAID ENOUGH` so F5-TTS reads it as normal words, not acronyms).
    - Spell out numbers/years naturally for speech (e.g., "twenty twenty-six", "three two", "zero clean sheets").
    - PHONETIC FOREIGN NAMES: Inside `turns[].text` ONLY, write tricky foreign or non-English player/team/manager names using consistent, fused, hyphen-free English phonetic spellings (e.g., "Ibrahimovic" -> "Eebrahimovich", "Genghis Kahn" -> "Gengis Khan") so F5-TTS pronounces them naturally. Use the EXACT same spelling every time a name appears. Keep real spellings in `headline`, `subtitle`, and `controversial_quote` for the poster card.
 5. `pause_after_ms`: integer between 250 and 320 (use 250 right before an `interrupt: true` turn, 280-320 for normal turns).
 6. `interrupt`: boolean (`true` on ~3-5 sharp mid-debate cut-ins where a pundit jumps over the previous speaker, `false` otherwise).
 7. All {len(allowed_speakers)} speakers MUST participate naturally, with Kate hosting, dropping verified stat receipts, and closing the show cleanly.
 8. {lore_rule}
-9. STRICT DATA GROUNDING: Every scoreline, rank, goal/assist count, streak, and MVP point total spoken on air MUST match the VERIFIED DOSSIER below verbatim.{recent_block}"""
+9. STRICT DATA GROUNDING: Every scoreline, rank, goal/assist count, streak, and MVP point total spoken on air MUST match the VERIFIED DOSSIER below verbatim.{cooldown_block}{recent_block}"""
+
+    preview_block = ""
+    if upcoming_fixtures:
+        preview_turns = max(3, min(5, round(max_turns * 0.25)))
+        upcoming_json = json.dumps(list(upcoming_fixtures), ensure_ascii=False, separators=(",", ":"))
+        preview_block = (
+            f"\n\nSHOW PACING — 3/4 MAIN DEBATE + 1/4 UPCOMING FIXTURE LOOKAHEAD:\n"
+            f"- Spend the FIRST ~3/4 of the show debating the PRIMARY DEBATE ANGLE above.\n"
+            f"- In the FINAL ~{preview_turns} turns (with Kate pivoting into a quick lookahead segment before closing), "
+            f"have the panel hype 1-2 of the exciting UPCOMING UNPLAYED FIXTURES below — calling out rival rematches, "
+            f"title/bottom battles, or best-vs-best / worst-vs-worst player duels — and throw out bold score predictions.\n"
+            f"- These upcoming matches have NOT been played yet: NEVER invent a final score as if they already happened.\n"
+            f"UPCOMING FIXTURES:\n{upcoming_json}"
+        )
+
+    season_mode_block = ""
+    if is_off_season:
+        season_label = f"Season {loaded_season_id} " if loaded_season_id else ""
+        season_mode_block = (
+            f"\n\nOFF-SEASON MODE: No active season is live right now. Base the debate on the "
+            f"completed {season_label}data below as normal."
+        )
+    elif previous_season_ref:
+        prev_json = json.dumps(previous_season_ref, ensure_ascii=False, separators=(",", ":"))
+        season_mode_block = (
+            "\n\nPREVIOUS SEASON REFERENCE (CALLBACK / PASSING COMMENT ONLY):\n"
+            "An active season IS live right now. Do NOT make previous-season stats the main topic of focus. "
+            "Use this data ONLY as a brief reference, comparison, or passing callback when relevant to the current debate. "
+            "Previous-season table rows and fixtures are included ONLY for teams whose 2-player roster is unchanged from last season.\n"
+            f"{prev_json}"
+        )
 
     user_prompt = (
         f"PRIMARY DEBATE ANGLE:\n{lead_json}\n\n"
-        f"VERIFIED LEAGUE TOOL DOSSIER:\n{dossier_json}\n\n"
+        f"VERIFIED LEAGUE TOOL DOSSIER:\n{dossier_json}{preview_block}{season_mode_block}\n\n"
         f"Write the JSON debate object ({min_turns}-{max_turns} turns) now."
     )
     return system_prompt, user_prompt
@@ -323,38 +555,96 @@ class PunditsFeature(BaseFeature):
         tool_stage = pipeline.require_stage("tool")
         debate_stage = pipeline.require_stage("debate")
 
-        # Cooldown check from StateStore
+        # Cooldown check from StateStore (scoped to current season)
         mem = pipeline.memory
-        recent_records = await state_store.get_recent_posts(
+        n_targets = mem.avoid_last_n_targets if mem.avoid_last_n_targets is not None else 2
+        n_angles = mem.avoid_last_n_angles if mem.avoid_last_n_angles is not None else 2
+        excluded_targets, excluded_angles = await state_store.get_recent_exclusions(
             branch=self.name,
-            limit=max(mem.recent_posts_in_prompt, 5),
+            n_targets=n_targets,
+            n_angles=n_angles,
+            season_key=snapshot.season_key,
         )
-        recent_posts = [r.message_text for r in recent_records if r.message_text][: mem.recent_posts_in_prompt]
-        excluded_targets = {
-            t.strip().lower()
-            for r in recent_records[:2]
-            for t in (r.primary_targets or r.focal_targets)
-            if t
+        recent_records = (
+            await state_store.get_recent_posts(
+                branch=self.name,
+                limit=mem.recent_posts_in_prompt,
+                season_key=snapshot.season_key,
+            )
+            if mem.recent_posts_in_prompt > 0
+            else []
+        )
+        recent_posts: List[str] = []
+        for r in recent_records:
+            body = (r.message_text or r.scratchpad or "").strip()
+            if not body:
+                continue
+            target_label = ", ".join(r.primary_targets or r.focal_targets)
+            header = f"[{r.angle} | {target_label}] " if (r.angle or target_label) else ""
+            snippet = (header + body)[: mem.recent_post_max_chars]
+            recent_posts.append(snippet)
+
+        # Stage 1: Scan all anomalies, filter recent main-focus targets/angles, & pick a fresh lead
+        all_anomalies = list(scan_anomalies(snapshot, polarity="all").get("anomalies") or [])
+        upcoming_fixtures = _build_upcoming_fixture_leads(snapshot, limit=3)
+
+        excluded_prefixed = {str(t).strip().lower() for t in excluded_targets if t}
+        excluded_team_names = {
+            t.split(":", 1)[1].strip()
+            for t in excluded_prefixed
+            if t.startswith("team:") and ":" in t
+        }
+        excluded_angles_norm = {
+            normalize_canonical_angle(a, allowed=ALL_CANONICAL_ANGLES, fallback=a.strip().lower())
+            for a in excluded_angles
+            if a
         }
 
-        # Stage 1: Scan anomalies & gather verified tool dossier
-        scan = scan_anomalies(snapshot, polarity="all")
-        candidates = list(scan.get("anomalies") or [])[:12]
-        fresh = [
-            c for c in candidates
-            if str(c.get("target_id") or "").strip().lower() not in excluded_targets
+        def _norm_lead_angle(lead: Dict[str, Any]) -> str:
+            raw_type = str(lead.get("type") or "").strip().lower()
+            return normalize_canonical_angle(raw_type, allowed=ALL_CANONICAL_ANGLES, fallback=raw_type)
+
+        fresh_leads = [
+            a
+            for a in all_anomalies
+            if not _is_target_excluded(str(a.get("target_id") or ""), excluded_prefixed, excluded_team_names)
+            and _norm_lead_angle(a) not in excluded_angles_norm
         ]
-        pool = fresh or candidates
-        if pool:
-            weights = [max(1.0, float(c.get("severity", 50.0))) for c in pool[:6]]
-            chosen_lead = random.choices(pool[:6], weights=weights, k=1)[0]
+
+        if fresh_leads:
+            lead_pool = fresh_leads
+        elif all_anomalies:
+            last_posted_map = await state_store.get_target_last_posted(
+                branch=self.name,
+                season_key=snapshot.season_key,
+            )
+            epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+
+            def _age_sort_key(item: Dict[str, Any]) -> Tuple[datetime, float]:
+                tid_key = str(item.get("target_id") or "").strip().lower()
+                ts = last_posted_map.get(tid_key, epoch_min)
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                return (ts, -float(item.get("severity", 0.0)))
+
+            angle_fresh = [a for a in all_anomalies if _norm_lead_angle(a) not in excluded_angles_norm]
+            fallback_src = angle_fresh or list(all_anomalies)
+            fallback_src.sort(key=_age_sort_key)
+            cutoff = max(3, (len(fallback_src) + 1) // 2)
+            lead_pool = fallback_src[:cutoff]
+            logger.info(
+                "All pundit leads were on cooldown; using least-recently-debated fallback (%d candidates).",
+                len(lead_pool),
+            )
         else:
-            chosen_lead = {
-                "type": "season_overview",
-                "target_id": f"season:{snapshot.season_key}",
-                "headline": f"Matchweek {snapshot.current_matchweek} Title Race",
-                "summary": "Review the latest standings, form trends, and standout duos.",
-            }
+            lead_pool = []
+
+        chosen_lead = _pick_lead_from_buckets(lead_pool) or {
+            "type": "season_overview",
+            "target_id": f"season:{snapshot.season_key}",
+            "headline": f"Matchweek {snapshot.current_matchweek} Title Race",
+            "summary": "Review the latest standings, form trends, and standout duos.",
+        }
 
         dossier, tools_used = await self._gather_tool_dossier(
             chosen_lead=chosen_lead,
@@ -370,6 +660,10 @@ class PunditsFeature(BaseFeature):
         lore_prob = float(spice_budget.get("career_lore_probability", 0.35))
         allow_lore_target = random.choice(pundits)["name"] if (pundits and random.random() < lore_prob) else None
 
+        is_off_season = not snapshot.season_live
+        loaded_season_id = snapshot.settings.get("loaded_season_id")
+        previous_season_ref = build_previous_season_reference(snapshot)
+
         sys_prompt, user_prompt = _build_debate_prompts(
             anchor=anchor,
             pundits=pundits,
@@ -379,6 +673,12 @@ class PunditsFeature(BaseFeature):
             recent_posts=recent_posts,
             target_turns=target_turns,
             allow_lore_target=allow_lore_target,
+            excluded_targets=excluded_targets,
+            excluded_angles=excluded_angles,
+            is_off_season=is_off_season,
+            loaded_season_id=loaded_season_id,
+            previous_season_ref=previous_season_ref,
+            upcoming_fixtures=upcoming_fixtures,
         )
         text_res = await llm_runner.call_text_with_meta(
             user_prompt,
@@ -405,6 +705,7 @@ class PunditsFeature(BaseFeature):
 
         caption = _format_caption(headline, allowed_speakers, len(turns), text_res.writer_model_label)
         transcript_text = "\n".join(f"{t['speaker']}: {t['text']}" for t in turns)
+        readable_script = "\n\n".join(f"{t['speaker']}: {t['text']}" for t in turns)
 
         # Stage 3: Synthesize MP3 via Hugging Face Pundit Voice Studio FIRST
         # (Poster PNG is generated only after audio is ready so Telegram receives image -> audio back-to-back with zero lag.)
@@ -422,6 +723,7 @@ class PunditsFeature(BaseFeature):
             hf_client = HFVoiceStudioClient(
                 space_url=space_url,
                 hf_token=settings.hf_token,
+                hf_tokens=settings.hf_tokens,
                 endpoint=endpoint,
                 timeout_sec=timeout_sec,
                 attempts=attempts,
@@ -453,11 +755,16 @@ class PunditsFeature(BaseFeature):
 
         target_id = str(chosen_lead.get("target_id") or "")
         primary_targets = (target_id,) if target_id else ()
+        canonical_angle = normalize_canonical_angle(
+            str(chosen_lead.get("type") or ""),
+            allowed=ALL_CANONICAL_ANGLES,
+            fallback=str(chosen_lead.get("type") or "studio_debate").strip().lower() or "studio_debate",
+        )
         return FeatureResult(
-            text="" if audio_bytes is not None else f"{caption}\n\n{transcript_text}",
+            text="" if audio_bytes is not None else f"{caption}\n\n{readable_script}",
             focal_targets=primary_targets,
             primary_targets=primary_targets,
-            angle=str(chosen_lead.get("type") or "studio_debate"),
+            angle=canonical_angle,
             format_style="hf_voice_studio_debate",
             scratchpad=transcript_text,
             tools_used=tools_used,

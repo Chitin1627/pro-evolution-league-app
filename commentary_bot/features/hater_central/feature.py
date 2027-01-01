@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from google.genai import types
 
-from commentary_bot.db.snapshot import SeasonSnapshot
+from commentary_bot.db.snapshot import SeasonSnapshot, build_previous_season_reference
 from commentary_bot.db.state_store import StateStore
 from commentary_bot.features.base import BaseFeature, FeatureResult
 from commentary_bot.features.hater_central.parser import (
@@ -412,12 +412,18 @@ class HaterCentralFeature(BaseFeature):
 
         candidate_leads = _weighted_bucket_sample(lead_pool, category_weights=category_weights, k=3)
 
+        is_off_season = not snapshot.season_live
+        loaded_season_id = snapshot.settings.get("loaded_season_id")
+        previous_season_ref = build_previous_season_reference(snapshot)
+
         research_prompt = build_stage1_research_brief(
             current_matchweek=snapshot.current_matchweek,
             max_official_mw=snapshot.max_official_mw,
             candidate_leads=candidate_leads,
             excluded_targets=excluded_targets,
             excluded_angles=excluded_angles,
+            is_off_season=is_off_season,
+            loaded_season_id=loaded_season_id,
         )
         tools = build_gemini_tools(snapshot)
         dossier, tools_used = await self._gather_tool_dossier(
@@ -443,6 +449,9 @@ class HaterCentralFeature(BaseFeature):
             recent_posts=recent_post_bodies,
             recent_slander_names=recent_slander_names,
             dossier=dossier,
+            is_off_season=is_off_season,
+            loaded_season_id=loaded_season_id,
+            previous_season_ref=previous_season_ref,
         )
         text_turn = await llm_runner.call_text_with_meta(
             writer_prompt,

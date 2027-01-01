@@ -92,6 +92,8 @@ def compare_players(
     h2h_matches: List[Dict[str, Any]] = []
     if not same_team and tid1 is not None and tid2 is not None:
         for m in snapshot.accepted_matches:
+            if snapshot.is_forfeit_match(m.id):
+                continue
             if {m.home_team_id, m.away_team_id} == {tid1, tid2}:
                 st_map = {st.user_id: st for st in snapshot.stats_by_match.get(m.id, [])}
                 s1 = st_map.get(user_id_1)
