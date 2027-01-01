@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import re
-from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Protocol, Tuple, TypeVar
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Protocol, Sequence, Tuple, TypeVar
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -71,6 +71,60 @@ CREATE INDEX IF NOT EXISTS idx_pundits_posts_season_posted
     ON pundits_posts (season_key, posted_at DESC);
 """
 
+PLAYER_INTERVIEWS_DDL = """
+CREATE TABLE IF NOT EXISTS player_interviews (
+    id                          BIGSERIAL PRIMARY KEY,
+    season_id                   INTEGER NOT NULL,
+    season_key                  TEXT NOT NULL DEFAULT '',
+    match_id                    INTEGER NOT NULL,
+    matchweek                   INTEGER NOT NULL,
+    question_index              SMALLINT NOT NULL,
+    role_slot                   TEXT NOT NULL,
+    home_team_id                INTEGER NOT NULL,
+    home_team_name              TEXT NOT NULL,
+    away_team_id                INTEGER NOT NULL,
+    away_team_name              TEXT NOT NULL,
+    home_score                  INTEGER NOT NULL,
+    away_score                  INTEGER NOT NULL,
+    target_app_user_id          INTEGER NOT NULL,
+    target_player_name          TEXT NOT NULL,
+    target_team_id              INTEGER NOT NULL,
+    target_team_name            TEXT NOT NULL,
+    target_telegram_user_id     BIGINT,
+    target_telegram_username    TEXT,
+    question_text               TEXT NOT NULL,
+    question_angle              TEXT NOT NULL DEFAULT '',
+    context_summary             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    generator_model             TEXT,
+    telegram_chat_id            BIGINT,
+    telegram_message_id         BIGINT UNIQUE,
+    status                      TEXT NOT NULL DEFAULT 'awaiting_reply',
+    reply_message_id            BIGINT,
+    responder_telegram_user_id  BIGINT,
+    responder_telegram_username TEXT,
+    audio_file_id               TEXT,
+    audio_mime_type             TEXT,
+    audio_duration_sec          INTEGER,
+    transcript_original         TEXT,
+    transcript_english          TEXT,
+    transcription_model         TEXT,
+    translation_model           TEXT,
+    asked_at                    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    answered_at                 TIMESTAMPTZ,
+    UNIQUE (season_id, match_id, question_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_player_interviews_msg
+    ON player_interviews (telegram_message_id)
+    WHERE telegram_message_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_player_interviews_match
+    ON player_interviews (season_id, match_id);
+
+CREATE INDEX IF NOT EXISTS idx_player_interviews_status
+    ON player_interviews (status, asked_at DESC);
+"""
+
 
 def _redact_db_error(exc: Exception) -> str:
     return re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:<REDACTED>@", str(exc))
@@ -95,6 +149,50 @@ class PostRecord:
     delivery_mode: str = "photo"
     telegram_message_id: Optional[int] = None
     posted_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+@dataclass(frozen=True)
+class InterviewRecord:
+    """One dynamically generated post-match interview question and its voice-note reply."""
+
+    season_id: int
+    match_id: int
+    matchweek: int
+    question_index: int
+    role_slot: str
+    home_team_id: int
+    home_team_name: str
+    away_team_id: int
+    away_team_name: str
+    home_score: int
+    away_score: int
+    target_app_user_id: int
+    target_player_name: str
+    target_team_id: int
+    target_team_name: str
+    question_text: str
+    season_key: str = ""
+    target_telegram_user_id: Optional[int] = None
+    target_telegram_username: Optional[str] = None
+    question_angle: str = ""
+    context_summary: Dict[str, Any] = field(default_factory=dict)
+    generator_model: Optional[str] = None
+    telegram_chat_id: Optional[int] = None
+    telegram_message_id: Optional[int] = None
+    status: str = "awaiting_reply"
+    reply_message_id: Optional[int] = None
+    responder_telegram_user_id: Optional[int] = None
+    responder_telegram_username: Optional[str] = None
+    audio_file_id: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    audio_duration_sec: Optional[int] = None
+    transcript_original: Optional[str] = None
+    transcript_english: Optional[str] = None
+    transcription_model: Optional[str] = None
+    translation_model: Optional[str] = None
+    asked_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    answered_at: Optional[datetime] = None
+    id: Optional[int] = None
 
 
 class StateStore(Protocol):
@@ -157,6 +255,51 @@ class StateStore(Protocol):
         """Return `{canonical_target_lower: latest_posted_at}` for least-recently-roasted fallback."""
         ...
 
+    async def has_interviews_for_match(self, season_id: int, match_id: int) -> bool:
+        """Return True if interview questions already exist for `(season_id, match_id)`."""
+        ...
+
+    async def save_interview_questions(
+        self,
+        records: Sequence[InterviewRecord],
+    ) -> List[InterviewRecord]:
+        """Persist generated interview question rows and return inserted rows with IDs."""
+        ...
+
+    async def get_interview_by_message_id(
+        self,
+        telegram_message_id: int,
+    ) -> Optional[InterviewRecord]:
+        """Look up an interview question row by its Telegram message ID."""
+        ...
+
+    async def record_interview_answer(
+        self,
+        interview_id: int,
+        *,
+        reply_message_id: int,
+        responder_telegram_user_id: int,
+        responder_telegram_username: Optional[str],
+        audio_file_id: str,
+        audio_mime_type: str,
+        audio_duration_sec: int,
+        transcript_original: str,
+        transcript_english: str,
+        transcription_model: str,
+        translation_model: str,
+    ) -> bool:
+        """Atomically transition an `awaiting_reply` interview row to `answered`."""
+        ...
+
+    async def get_recent_answered_interviews(
+        self,
+        *,
+        season_id: Optional[int] = None,
+        limit: int = 10,
+    ) -> List[InterviewRecord]:
+        """Return recently answered interviews (newest first)."""
+        ...
+
 
 class MemoryStateStore:
     """
@@ -168,6 +311,8 @@ class MemoryStateStore:
         self._posts_by_branch: Dict[str, Deque[PostRecord]] = {}
         self._limits_by_branch: Dict[str, int] = {}
         self._store_text_by_branch: Dict[str, bool] = {}
+        self._interviews: List[InterviewRecord] = []
+        self._next_interview_id: int = 1
 
     async def ensure_schema(self) -> None:
         return None
@@ -288,6 +433,91 @@ class MemoryStateStore:
                     last_seen[key] = post.posted_at
         return last_seen
 
+    async def has_interviews_for_match(self, season_id: int, match_id: int) -> bool:
+        return any(
+            r.season_id == int(season_id) and r.match_id == int(match_id)
+            for r in self._interviews
+        )
+
+    async def save_interview_questions(
+        self,
+        records: Sequence[InterviewRecord],
+    ) -> List[InterviewRecord]:
+        existing_keys = {
+            (r.season_id, r.match_id, r.question_index) for r in self._interviews
+        }
+        inserted: List[InterviewRecord] = []
+        for rec in records:
+            key = (rec.season_id, rec.match_id, rec.question_index)
+            if key in existing_keys:
+                continue
+            saved = replace(rec, id=self._next_interview_id)
+            self._next_interview_id += 1
+            self._interviews.append(saved)
+            existing_keys.add(key)
+            inserted.append(saved)
+        return inserted
+
+    async def get_interview_by_message_id(
+        self,
+        telegram_message_id: int,
+    ) -> Optional[InterviewRecord]:
+        target_mid = int(telegram_message_id)
+        for rec in self._interviews:
+            if rec.telegram_message_id is not None and int(rec.telegram_message_id) == target_mid:
+                return rec
+        return None
+
+    async def record_interview_answer(
+        self,
+        interview_id: int,
+        *,
+        reply_message_id: int,
+        responder_telegram_user_id: int,
+        responder_telegram_username: Optional[str],
+        audio_file_id: str,
+        audio_mime_type: str,
+        audio_duration_sec: int,
+        transcript_original: str,
+        transcript_english: str,
+        transcription_model: str,
+        translation_model: str,
+    ) -> bool:
+        for idx, rec in enumerate(self._interviews):
+            if rec.id == int(interview_id) and rec.status == "awaiting_reply":
+                self._interviews[idx] = replace(
+                    rec,
+                    status="answered",
+                    reply_message_id=int(reply_message_id),
+                    responder_telegram_user_id=int(responder_telegram_user_id),
+                    responder_telegram_username=responder_telegram_username,
+                    audio_file_id=audio_file_id,
+                    audio_mime_type=audio_mime_type,
+                    audio_duration_sec=int(audio_duration_sec),
+                    transcript_original=transcript_original,
+                    transcript_english=transcript_english,
+                    transcription_model=transcription_model,
+                    translation_model=translation_model,
+                    answered_at=datetime.now(timezone.utc),
+                )
+                return True
+        return False
+
+    async def get_recent_answered_interviews(
+        self,
+        *,
+        season_id: Optional[int] = None,
+        limit: int = 10,
+    ) -> List[InterviewRecord]:
+        items = [r for r in self._interviews if r.status == "answered"]
+        if season_id is not None:
+            items = [r for r in items if r.season_id == int(season_id)]
+        items.sort(
+            key=lambda r: (r.answered_at or r.asked_at, r.id or 0),
+            reverse=True,
+        )
+        return items[: max(1, int(limit))]
+
 
 class PostgresStateStore:
     """
@@ -354,11 +584,15 @@ class PostgresStateStore:
             async with conn.cursor() as cur:
                 await cur.execute(HATER_CENTRAL_POSTS_DDL)
                 await cur.execute(PUNDITS_POSTS_DDL)
+                await cur.execute(PLAYER_INTERVIEWS_DDL)
             await conn.commit()
 
         await self._run_with_retries("ensure_schema", _init)
         self._schema_ready = True
-        logger.info("StateDB schema verified (tables: %s).", ", ".join(FEATURE_TABLES.values()))
+        logger.info(
+            "StateDB schema verified (tables: %s, player_interviews).",
+            ", ".join(FEATURE_TABLES.values()),
+        )
 
     @staticmethod
     def _table_for(branch: Optional[str]) -> str:
@@ -572,6 +806,325 @@ class PostgresStateStore:
                 if key and key not in last_seen:
                     last_seen[key] = post.posted_at
         return last_seen
+
+    @staticmethod
+    def _row_to_interview(row: Tuple[Any, ...]) -> InterviewRecord:
+        (
+            rec_id,
+            season_id,
+            season_key,
+            match_id,
+            matchweek,
+            question_index,
+            role_slot,
+            home_team_id,
+            home_team_name,
+            away_team_id,
+            away_team_name,
+            home_score,
+            away_score,
+            target_app_user_id,
+            target_player_name,
+            target_team_id,
+            target_team_name,
+            target_telegram_user_id,
+            target_telegram_username,
+            question_text,
+            question_angle,
+            context_summary,
+            generator_model,
+            telegram_chat_id,
+            telegram_message_id,
+            status,
+            reply_message_id,
+            responder_telegram_user_id,
+            responder_telegram_username,
+            audio_file_id,
+            audio_mime_type,
+            audio_duration_sec,
+            transcript_original,
+            transcript_english,
+            transcription_model,
+            translation_model,
+            asked_at,
+            answered_at,
+        ) = row
+
+        parsed_ctx: Dict[str, Any] = {}
+        if isinstance(context_summary, dict):
+            parsed_ctx = dict(context_summary)
+        elif isinstance(context_summary, str) and context_summary.strip():
+            try:
+                loaded = json.loads(context_summary)
+                if isinstance(loaded, dict):
+                    parsed_ctx = loaded
+            except Exception:
+                pass
+
+        return InterviewRecord(
+            id=int(rec_id),
+            season_id=int(season_id),
+            season_key=str(season_key or ""),
+            match_id=int(match_id),
+            matchweek=int(matchweek),
+            question_index=int(question_index),
+            role_slot=str(role_slot or ""),
+            home_team_id=int(home_team_id),
+            home_team_name=str(home_team_name or ""),
+            away_team_id=int(away_team_id),
+            away_team_name=str(away_team_name or ""),
+            home_score=int(home_score),
+            away_score=int(away_score),
+            target_app_user_id=int(target_app_user_id),
+            target_player_name=str(target_player_name or ""),
+            target_team_id=int(target_team_id),
+            target_team_name=str(target_team_name or ""),
+            target_telegram_user_id=int(target_telegram_user_id) if target_telegram_user_id is not None else None,
+            target_telegram_username=str(target_telegram_username) if target_telegram_username is not None else None,
+            question_text=str(question_text or ""),
+            question_angle=str(question_angle or ""),
+            context_summary=parsed_ctx,
+            generator_model=str(generator_model) if generator_model is not None else None,
+            telegram_chat_id=int(telegram_chat_id) if telegram_chat_id is not None else None,
+            telegram_message_id=int(telegram_message_id) if telegram_message_id is not None else None,
+            status=str(status or "awaiting_reply"),
+            reply_message_id=int(reply_message_id) if reply_message_id is not None else None,
+            responder_telegram_user_id=(
+                int(responder_telegram_user_id) if responder_telegram_user_id is not None else None
+            ),
+            responder_telegram_username=(
+                str(responder_telegram_username) if responder_telegram_username is not None else None
+            ),
+            audio_file_id=str(audio_file_id) if audio_file_id is not None else None,
+            audio_mime_type=str(audio_mime_type) if audio_mime_type is not None else None,
+            audio_duration_sec=int(audio_duration_sec) if audio_duration_sec is not None else None,
+            transcript_original=str(transcript_original) if transcript_original is not None else None,
+            transcript_english=str(transcript_english) if transcript_english is not None else None,
+            transcription_model=str(transcription_model) if transcription_model is not None else None,
+            translation_model=str(translation_model) if translation_model is not None else None,
+            asked_at=asked_at if isinstance(asked_at, datetime) else datetime.now(timezone.utc),
+            answered_at=answered_at if isinstance(answered_at, datetime) else None,
+        )
+
+    _INTERVIEW_SELECT_COLS = """
+        id, season_id, season_key, match_id, matchweek, question_index, role_slot,
+        home_team_id, home_team_name, away_team_id, away_team_name,
+        home_score, away_score, target_app_user_id, target_player_name,
+        target_team_id, target_team_name, target_telegram_user_id,
+        target_telegram_username, question_text, question_angle,
+        context_summary, generator_model, telegram_chat_id, telegram_message_id,
+        status, reply_message_id, responder_telegram_user_id,
+        responder_telegram_username, audio_file_id, audio_mime_type,
+        audio_duration_sec, transcript_original, transcript_english,
+        transcription_model, translation_model, asked_at, answered_at
+    """
+
+    async def has_interviews_for_match(self, season_id: int, match_id: int) -> bool:
+        await self.ensure_schema()
+
+        async def _exists(conn: psycopg.AsyncConnection[Any]) -> bool:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT 1
+                    FROM player_interviews
+                    WHERE season_id = %s AND match_id = %s
+                    LIMIT 1
+                    """,
+                    (int(season_id), int(match_id)),
+                )
+                return (await cur.fetchone()) is not None
+
+        return await self._run_with_retries("has_interviews_for_match", _exists)
+
+    async def save_interview_questions(
+        self,
+        records: Sequence[InterviewRecord],
+    ) -> List[InterviewRecord]:
+        if not records:
+            return []
+        await self.ensure_schema()
+
+        async def _insert(conn: psycopg.AsyncConnection[Any]) -> List[InterviewRecord]:
+            inserted: List[InterviewRecord] = []
+            async with conn.cursor() as cur:
+                for rec in records:
+                    await cur.execute(
+                        """
+                        INSERT INTO player_interviews (
+                            season_id, season_key, match_id, matchweek, question_index, role_slot,
+                            home_team_id, home_team_name, away_team_id, away_team_name,
+                            home_score, away_score, target_app_user_id, target_player_name,
+                            target_team_id, target_team_name, target_telegram_user_id,
+                            target_telegram_username, question_text, question_angle,
+                            context_summary, generator_model, telegram_chat_id,
+                            telegram_message_id, status, asked_at
+                        )
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s, %s
+                        )
+                        ON CONFLICT (season_id, match_id, question_index) DO NOTHING
+                        RETURNING id
+                        """,
+                        (
+                            int(rec.season_id),
+                            rec.season_key,
+                            int(rec.match_id),
+                            int(rec.matchweek),
+                            int(rec.question_index),
+                            rec.role_slot,
+                            int(rec.home_team_id),
+                            rec.home_team_name,
+                            int(rec.away_team_id),
+                            rec.away_team_name,
+                            int(rec.home_score),
+                            int(rec.away_score),
+                            int(rec.target_app_user_id),
+                            rec.target_player_name,
+                            int(rec.target_team_id),
+                            rec.target_team_name,
+                            int(rec.target_telegram_user_id) if rec.target_telegram_user_id is not None else None,
+                            rec.target_telegram_username,
+                            rec.question_text,
+                            rec.question_angle,
+                            Jsonb(dict(rec.context_summary or {})),
+                            rec.generator_model,
+                            int(rec.telegram_chat_id) if rec.telegram_chat_id is not None else None,
+                            int(rec.telegram_message_id) if rec.telegram_message_id is not None else None,
+                            rec.status or "awaiting_reply",
+                            rec.asked_at,
+                        ),
+                    )
+                    row = await cur.fetchone()
+                    if row is not None:
+                        inserted.append(replace(rec, id=int(row[0])))
+            await conn.commit()
+            return inserted
+
+        return await self._run_with_retries("save_interview_questions", _insert)
+
+    async def get_interview_by_message_id(
+        self,
+        telegram_message_id: int,
+    ) -> Optional[InterviewRecord]:
+        await self.ensure_schema()
+
+        async def _query(conn: psycopg.AsyncConnection[Any]) -> Optional[InterviewRecord]:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"""
+                    SELECT {self._INTERVIEW_SELECT_COLS}
+                    FROM player_interviews
+                    WHERE telegram_message_id = %s
+                    LIMIT 1
+                    """,
+                    (int(telegram_message_id),),
+                )
+                row = await cur.fetchone()
+            return self._row_to_interview(row) if row is not None else None
+
+        return await self._run_with_retries("get_interview_by_message_id", _query)
+
+    async def record_interview_answer(
+        self,
+        interview_id: int,
+        *,
+        reply_message_id: int,
+        responder_telegram_user_id: int,
+        responder_telegram_username: Optional[str],
+        audio_file_id: str,
+        audio_mime_type: str,
+        audio_duration_sec: int,
+        transcript_original: str,
+        transcript_english: str,
+        transcription_model: str,
+        translation_model: str,
+    ) -> bool:
+        await self.ensure_schema()
+
+        async def _update(conn: psycopg.AsyncConnection[Any]) -> bool:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    UPDATE player_interviews
+                    SET status = 'answered',
+                        reply_message_id = %s,
+                        responder_telegram_user_id = %s,
+                        responder_telegram_username = %s,
+                        audio_file_id = %s,
+                        audio_mime_type = %s,
+                        audio_duration_sec = %s,
+                        transcript_original = %s,
+                        transcript_english = %s,
+                        transcription_model = %s,
+                        translation_model = %s,
+                        answered_at = NOW()
+                    WHERE id = %s AND status = 'awaiting_reply'
+                    RETURNING id
+                    """,
+                    (
+                        int(reply_message_id),
+                        int(responder_telegram_user_id),
+                        responder_telegram_username,
+                        audio_file_id,
+                        audio_mime_type,
+                        int(audio_duration_sec),
+                        transcript_original,
+                        transcript_english,
+                        transcription_model,
+                        translation_model,
+                        int(interview_id),
+                    ),
+                )
+                row = await cur.fetchone()
+            await conn.commit()
+            return row is not None
+
+        return await self._run_with_retries("record_interview_answer", _update)
+
+    async def get_recent_answered_interviews(
+        self,
+        *,
+        season_id: Optional[int] = None,
+        limit: int = 10,
+    ) -> List[InterviewRecord]:
+        await self.ensure_schema()
+        safe_limit = max(1, int(limit))
+
+        async def _query(conn: psycopg.AsyncConnection[Any]) -> List[InterviewRecord]:
+            async with conn.cursor() as cur:
+                if season_id is not None:
+                    await cur.execute(
+                        f"""
+                        SELECT {self._INTERVIEW_SELECT_COLS}
+                        FROM player_interviews
+                        WHERE status = 'answered' AND season_id = %s
+                        ORDER BY answered_at DESC, id DESC
+                        LIMIT %s
+                        """,
+                        (int(season_id), safe_limit),
+                    )
+                else:
+                    await cur.execute(
+                        f"""
+                        SELECT {self._INTERVIEW_SELECT_COLS}
+                        FROM player_interviews
+                        WHERE status = 'answered'
+                        ORDER BY answered_at DESC, id DESC
+                        LIMIT %s
+                        """,
+                        (safe_limit,),
+                    )
+                rows = await cur.fetchall()
+            return [self._row_to_interview(r) for r in rows]
+
+        return await self._run_with_retries("get_recent_answered_interviews", _query)
 
 
 def build_state_store(state_database_url: str) -> StateStore:

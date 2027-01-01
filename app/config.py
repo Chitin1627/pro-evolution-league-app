@@ -27,6 +27,13 @@ class Settings:
     APP_PUBLIC_URL: str = os.getenv("APP_PUBLIC_URL", "")
     BOT_WEBHOOK_SECRET: str = os.getenv("BOT_WEBHOOK_SECRET", "")
 
+    # Optional Post-Match Player Interview Integration (Render -> Commentary Bot)
+    COMMENTARY_BOT_TOKEN: str = os.getenv("COMMENTARY_BOT_TOKEN", "")
+    COMMENTARY_CHAT_ID: str = os.getenv("COMMENTARY_CHAT_ID", "")
+    STATE_DATABASE_URL: str = os.getenv("STATE_DATABASE_URL", "")
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_API_KEY_2: str = os.getenv("GEMINI_API_KEY_2", "")
+
     # Admin-Assisted Password Reset Configuration
     APP_BASE_URL: str = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = int(

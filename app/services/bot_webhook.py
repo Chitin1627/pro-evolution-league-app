@@ -8,6 +8,10 @@ from app.database import SessionLocal
 from app.models import Match, MatchStat, MatchStatus, Team
 from app.schemas import MatchOut
 from app.serializers import serialize_match
+from app.services.interview_push import (
+    dispatch_match_interview,
+    is_interview_push_configured,
+)
 from app.services.telegram_push import (
     dispatch_event_to_telegram,
     is_telegram_push_configured,
@@ -16,6 +20,8 @@ from app.services.telegram_push import (
 # Single-worker in-process Python thread inside Render Web Service preserves strict FIFO order
 # (e.g. season_reset -> matchweek_started, match_accepted -> matchweek_complete).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-push")
+# Dedicated worker for Gemini-powered interview generation so it never blocks scoreboard pushes.
+_interview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="interview-push")
 _session_factory: Callable[[], Session] = SessionLocal
 
 
@@ -140,9 +146,27 @@ def emit_match_submitted(
     )
 
 
+def emit_match_interview(
+    match_id: int,
+    season_id: Optional[int] = None,
+) -> Optional[Future]:
+    """Queue post-match interview generation on a dedicated worker thread if configured."""
+    if not is_interview_push_configured():
+        return None
+    return _interview_executor.submit(
+        dispatch_match_interview,
+        int(match_id),
+        season_id,
+        _session_factory,
+    )
+
+
 def emit_match_accepted(
     db: Session, match_out: MatchOut, is_update: bool = False
 ) -> Optional[Future]:
+    if not is_update and match_out.status == MatchStatus.ACCEPTED:
+        emit_match_interview(match_out.id, season_id=match_out.season_id)
+
     if not is_telegram_push_configured():
         return None
     sys_out = get_system_settings_model(db).model_dump(mode="json")

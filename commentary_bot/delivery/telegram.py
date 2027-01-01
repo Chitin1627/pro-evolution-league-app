@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -105,18 +105,104 @@ class TelegramSender:
 
         raise RuntimeError(f"Telegram {endpoint} failed: {last_err}")
 
-    async def send_message(self, text: str) -> int:
-        """Send a plain-text message to Telegram with 429 retry_after & transient retry handling."""
+    async def _call_json(
+        self,
+        endpoint: str,
+        payload: Optional[Dict[str, Any]] = None,
+        timeout_sec: float = 15.0,
+    ) -> Any:
+        url = f"{self._base_url}/{endpoint}"
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+                resp = await client.post(url, json=payload or {})
+            resp.raise_for_status()
+            data = resp.json()
+            if not data.get("ok"):
+                raise RuntimeError(f"Telegram API rejected {endpoint}: {self._redact(str(data))}")
+            return data["result"]
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Telegram {endpoint} failed: {self._redact(f'{type(exc).__name__}: {exc}')}"
+            ) from None
+
+    async def send_message(
+        self,
+        text: str,
+        *,
+        parse_mode: Optional[str] = None,
+        reply_to_message_id: Optional[int] = None,
+    ) -> int:
+        """Send a text/HTML message to Telegram with 429 retry_after & transient retry handling."""
         safe_text = text[:TELEGRAM_MAX_MESSAGE_LEN] if len(text) > TELEGRAM_MAX_MESSAGE_LEN else text
-        payload = {
+        payload: Dict[str, Any] = {
             "chat_id": self._chat_id,
             "text": safe_text,
             "disable_web_page_preview": True,
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if reply_to_message_id is not None:
+            payload["reply_to_message_id"] = int(reply_to_message_id)
         return await self._post_with_retries(
             "sendMessage",
             lambda client, url: client.post(url, json=payload),
         )
+
+    async def get_webhook_info(self) -> Dict[str, Any]:
+        """Inspect Telegram webhook configuration (non-empty url conflicts with getUpdates)."""
+        result = await self._call_json("getWebhookInfo", {}, timeout_sec=15.0)
+        return dict(result) if isinstance(result, dict) else {}
+
+    async def get_updates(
+        self,
+        *,
+        offset: int = 0,
+        timeout: int = 30,
+        allowed_updates: Sequence[str] = ("message",),
+    ) -> List[Dict[str, Any]]:
+        """Long-poll Telegram updates."""
+        result = await self._call_json(
+            "getUpdates",
+            {
+                "offset": int(offset),
+                "timeout": int(timeout),
+                "allowed_updates": list(allowed_updates),
+            },
+            timeout_sec=float(timeout) + 15.0,
+        )
+        return list(result) if isinstance(result, list) else []
+
+    async def download_file_bytes(self, file_id: str) -> Tuple[bytes, str]:
+        """Resolve `getFile` and download file bytes (returns `(content_bytes, remote_path)`)."""
+        file_info = await self._call_json("getFile", {"file_id": file_id}, timeout_sec=20.0)
+        remote_path = str(file_info["file_path"])
+        download_url = f"https://api.telegram.org/file/bot{self._bot_token}/{remote_path}"
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.get(download_url)
+            resp.raise_for_status()
+            return resp.content, remote_path
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Telegram file download failed: {self._redact(f'{type(exc).__name__}: {exc}')}"
+            ) from None
+
+    async def set_message_reaction(self, message_id: int, emoji: str = "🎙️") -> bool:
+        """Best-effort emoji reaction on a received voice note."""
+        try:
+            await self._call_json(
+                "setMessageReaction",
+                {
+                    "chat_id": self._chat_id,
+                    "message_id": int(message_id),
+                    "reaction": [{"type": "emoji", "emoji": emoji}],
+                },
+                timeout_sec=10.0,
+            )
+            return True
+        except Exception as exc:
+            logger.debug("setMessageReaction failed on msg %s: %s", message_id, self._redact(str(exc)))
+            return False
 
     async def send_photo(
         self,

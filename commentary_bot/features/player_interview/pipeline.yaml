@@ -1,0 +1,38 @@
+# ==============================================================================
+# PLAYER INTERVIEW — Event-driven post-match Q&A + voice-note transcription
+# ==============================================================================
+enabled: true
+reply_window_hours: 168          # 7 days; set to 0 for no expiry
+poll_timeout_sec: 30
+reaction_emoji: "🎙️"
+questions_per_match: 3
+
+question_models:
+  - model: gemini-3.8-flash
+    temperature: 0.85
+  - model: gemini-3.6-flash
+    temperature: 0.85
+  - model: gemini-3.5-flash-lite
+    temperature: 0.8
+
+transcription_models:
+  - model: gemini-transcribe-1
+    api_version: v1beta
+    include_prompt: false
+  - model: gemini-3.5-transcribe
+    api_version: v1beta
+    include_prompt: false
+  - model: gemini-3.5-flash-lite
+    api_version: null
+    include_prompt: true
+  - model: gemini-2.5-flash
+    api_version: null
+    include_prompt: true
+  - model: gemini-3.6-flash
+    api_version: null
+    include_prompt: true
+
+translation_models:
+  - gemini-3.5-flash-lite
+  - gemini-2.5-flash-lite
+  - gemini-3.6-flash

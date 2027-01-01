@@ -63,6 +63,16 @@ class MatchStatRecord:
 
 
 @dataclass(frozen=True)
+class PlayerLinkRecord:
+    """Telegram-to-league player link from `bot.player_links`."""
+
+    app_user_id: int
+    telegram_user_id: int
+    telegram_username: Optional[str]
+    efootball_username: str
+
+
+@dataclass(frozen=True)
 class LeagueBundle:
     """Raw single-burst snapshot payload from Main League NeonDB."""
 
@@ -457,4 +467,62 @@ async def fetch_league_bundle(
     redacted_msg = re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:<REDACTED>@", str(last_exc))
     raise RuntimeError(
         f"Database connection failed after {DB_MAX_RETRIES} retries ({type(last_exc).__name__}): {redacted_msg}"
+    ) from None
+
+
+async def fetch_player_links(database_url: str) -> Dict[int, PlayerLinkRecord]:
+    """
+    Open a short-lived read-only connection and fetch `{app_user_id: PlayerLinkRecord}`
+    from `bot.player_links`. Returns `{}` if the table does not exist yet.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, DB_MAX_RETRIES + 1):
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                conninfo=database_url,
+                connect_timeout=DB_CONNECT_TIMEOUT_SEC,
+                options="-c default_transaction_read_only=on",
+            ) as conn:
+                async def _read_links() -> Dict[int, PlayerLinkRecord]:
+                    try:
+                        cur = await conn.execute(
+                            """
+                            SELECT app_user_id, telegram_user_id, telegram_username, efootball_username
+                            FROM bot.player_links;
+                            """
+                        )
+                        rows = await cur.fetchall()
+                    except psycopg.errors.UndefinedTable:
+                        return {}
+                    return {
+                        int(r[0]): PlayerLinkRecord(
+                            app_user_id=int(r[0]),
+                            telegram_user_id=int(r[1]),
+                            telegram_username=str(r[2]) if r[2] is not None else None,
+                            efootball_username=str(r[3]),
+                        )
+                        for r in rows
+                    }
+
+                return await asyncio.wait_for(_read_links(), timeout=15.0)
+        except (psycopg.OperationalError, psycopg.InterfaceError, OSError, asyncio.TimeoutError) as exc:
+            last_exc = exc
+            if attempt < DB_MAX_RETRIES:
+                backoff = 1.5 * (2 ** (attempt - 1))
+                logger.warning(
+                    "NeonDB player_links read attempt %d/%d failed (%s); retrying in %.1fs...",
+                    attempt,
+                    DB_MAX_RETRIES,
+                    type(exc).__name__,
+                    backoff,
+                )
+                await asyncio.sleep(backoff)
+            else:
+                logger.error("NeonDB player_links read failed after %d attempts.", DB_MAX_RETRIES)
+
+    assert last_exc is not None
+    redacted_msg = re.sub(r"://([^:/@\s]+):([^@\s]+)@", r"://\1:<REDACTED>@", str(last_exc))
+    raise RuntimeError(
+        f"Database player_links read failed after {DB_MAX_RETRIES} retries "
+        f"({type(last_exc).__name__}): {redacted_msg}"
     ) from None

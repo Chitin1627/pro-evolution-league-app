@@ -16,6 +16,11 @@ import signal  # noqa: E402
 from commentary_bot.config import Settings  # noqa: E402
 from commentary_bot.db.state_store import build_state_store  # noqa: E402
 from commentary_bot.delivery.telegram import TelegramSender  # noqa: E402
+from commentary_bot.features.player_interview import (  # noqa: E402
+    InterviewListener,
+    InterviewTranscriber,
+    load_interview_config,
+)
 from commentary_bot.features.registry import build_feature_registry  # noqa: E402
 from commentary_bot.llm.runner import GeminiRunner  # noqa: E402
 from commentary_bot.scheduler.engine import SchedulerEngine  # noqa: E402
@@ -77,15 +82,46 @@ async def _async_main() -> None:
             except NotImplementedError:
                 pass
 
+    interview_cfg = load_interview_config()
+    interview_enabled = bool(interview_cfg.get("enabled", True))
+    tasks = [asyncio.create_task(engine.run_forever(), name="scheduler_engine")]
+
+    if interview_enabled:
+        if settings.has_state_db:
+            transcriber = InterviewTranscriber(
+                api_keys=settings.gemini_api_keys,
+                config=interview_cfg,
+            )
+            interview_listener = InterviewListener(
+                settings=settings,
+                state_store=state_store,
+                telegram_sender=telegram_sender,
+                transcriber=transcriber,
+                config=interview_cfg,
+            )
+            tasks.append(
+                asyncio.create_task(interview_listener.run_forever(), name="interview_listener")
+            )
+            logger.info("Player interview voice-note listener enabled.")
+        else:
+            logger.warning(
+                "player_interview is enabled, but STATE_DATABASE_URL is blank; "
+                "skipping InterviewListener (shared StateDB is required across Render & FadeHost)."
+            )
+
     logger.info(
-        "Starting commentary_bot scheduler (enabled=%s, state_store=%s, api_keys=%s).",
+        "Starting commentary_bot scheduler (enabled=%s, state_store=%s, api_keys=%s, interview_listener=%s).",
         enabled_names,
         type(state_store).__name__,
         list(llm_runner.available_key_ids),
+        len(tasks) > 1,
     )
     try:
-        await engine.run_forever()
+        await asyncio.gather(*tasks)
     except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("Received shutdown signal; commentary_bot exiting cleanly.")
 
 
