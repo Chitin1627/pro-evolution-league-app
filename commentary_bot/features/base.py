@@ -28,6 +28,7 @@ class FeatureResult:
     tools_used: Tuple[str, ...] = ()
     writer_model: str = ""
     matchweek: int = 0
+    used_interview_ids: Tuple[int, ...] = ()
     image_bytes: Optional[bytes] = None
     audio_bytes: Optional[bytes] = None
     audio_filename: str = "commentary.wav"

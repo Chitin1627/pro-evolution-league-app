@@ -99,8 +99,12 @@ CREATE TABLE IF NOT EXISTS player_interviews (
     translation_model           TEXT,
     asked_at                    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     answered_at                 TIMESTAMPTZ,
+    hater_central_used_at       TIMESTAMPTZ,
     UNIQUE (season_id, match_id, question_index)
 );
+
+ALTER TABLE player_interviews
+    ADD COLUMN IF NOT EXISTS hater_central_used_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_player_interviews_msg
     ON player_interviews (telegram_message_id)

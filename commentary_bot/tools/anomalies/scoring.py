@@ -34,6 +34,7 @@ CANONICAL_NEGATIVE_ANGLES: Tuple[str, ...] = (
     "home_away_collapse",
     "gd_table_illusion",
     "deadline_dodger",
+    "interview_receipts",
 )
 
 CANONICAL_POSITIVE_ANGLES: Tuple[str, ...] = (
@@ -63,6 +64,9 @@ CANONICAL_ANGLE_ALIASES: Dict[str, str] = {
     "goal_drought": "player_scoring_drought",
     "scoring_drought": "player_scoring_drought",
     "007": "player_scoring_drought",
+    "presser_meltdown": "interview_receipts",
+    "delusional_presser": "interview_receipts",
+    "quote_roast": "interview_receipts",
     "team_drought": "team_scoring_drought",
     "blowout": "blowout_loss",
     "upset": "upset_victim",

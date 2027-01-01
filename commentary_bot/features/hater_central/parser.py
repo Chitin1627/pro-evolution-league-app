@@ -152,6 +152,20 @@ def _unescape_json_string_fragment(fragment: str) -> str:
         )
 
 
+def _coerce_interview_ids(raw_ids: Any) -> Tuple[int, ...]:
+    if not isinstance(raw_ids, (list, tuple, set)):
+        return ()
+    out: List[int] = []
+    for item in raw_ids:
+        try:
+            val = int(item)
+            if val > 0 and val not in out:
+                out.append(val)
+        except (TypeError, ValueError):
+            continue
+    return tuple(out)
+
+
 def parse_llm_json(raw: str, default_format: str) -> FeatureResult:
     candidate = _extract_json_block(raw)
     try:
@@ -163,6 +177,7 @@ def parse_llm_json(raw: str, default_format: str) -> FeatureResult:
         angle = str(data.get("angle") or "general").strip()
         fmt = str(data.get("format_style") or default_format).strip()
         scratchpad = str(data.get("scratchpad") or "").strip()
+        used_interview_ids = _coerce_interview_ids(data.get("used_interview_ids"))
         if text:
             return FeatureResult(
                 text=text,
@@ -172,6 +187,7 @@ def parse_llm_json(raw: str, default_format: str) -> FeatureResult:
                 angle=angle,
                 format_style=fmt,
                 scratchpad=scratchpad,
+                used_interview_ids=used_interview_ids,
             )
     except (json.JSONDecodeError, TypeError, ValueError):
         match = re.search(r'"text"\s*:\s*"((?:\\.|[^"\\])+)"', candidate)

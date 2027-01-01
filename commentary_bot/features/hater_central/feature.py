@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from google.genai import types
 
 from commentary_bot.db.snapshot import SeasonSnapshot, build_previous_season_reference
-from commentary_bot.db.state_store import StateStore
+from commentary_bot.db.state_store import InterviewRecord, StateStore
 from commentary_bot.features.base import BaseFeature, FeatureResult
 from commentary_bot.features.hater_central.parser import (
     ensure_tweet_frame,
@@ -292,6 +292,8 @@ class HaterCentralFeature(BaseFeature):
         forced_format: Optional[str] = None,
         force_text: bool = False,
         tweet_card_override: Optional[bool] = None,
+        target_filter: Optional[Sequence[str]] = None,
+        forced_angle: Optional[str] = None,
     ) -> FeatureResult:
         self._active_runner = llm_runner
         pipeline = self.load_pipeline()
@@ -302,6 +304,7 @@ class HaterCentralFeature(BaseFeature):
         tool_rounds = max(1, int(pipeline.options.get("tool_rounds", 2)))
         max_calls_per_wave = max(1, int(pipeline.options.get("max_tool_calls_per_wave", 5)))
         slander_limit = max(1, int(pipeline.options.get("slander_names_history_limit", 10)))
+        interview_quotes_limit = max(1, int(pipeline.options.get("interview_quotes_limit", 8)))
         raw_weights = pipeline.options.get("category_weights") or {}
         category_weights: Dict[str, float] = (
             {str(k): float(v) for k, v in raw_weights.items() if v is not None}
@@ -410,11 +413,123 @@ class HaterCentralFeature(BaseFeature):
         else:
             lead_pool = []
 
-        candidate_leads = _weighted_bucket_sample(lead_pool, category_weights=category_weights, k=3)
-
         is_off_season = not snapshot.season_live
         loaded_season_id = snapshot.settings.get("loaded_season_id")
         previous_season_ref = build_previous_season_reference(snapshot)
+
+        # Fetch unroasted English player interview quotes from STATE_DATABASE_URL
+        unused_interviews: List[InterviewRecord] = []
+        try:
+            unused_interviews = await state_store.get_recent_answered_interviews(
+                season_id=int(loaded_season_id) if loaded_season_id is not None else None,
+                limit=interview_quotes_limit,
+                unused_by_hater_central_only=True,
+            )
+        except Exception as exc:
+            logger.warning("Failed to fetch player interviews for HaterCentral (%s); continuing without quotes.", exc)
+
+        target_filter_set = {
+            str(t).strip().lstrip("@").lower()
+            for t in (target_filter or ())
+            if str(t).strip()
+        }
+        if target_filter_set:
+            unused_interviews = [
+                iv
+                for iv in unused_interviews
+                if iv.target_player_name.strip().lower() in target_filter_set
+                or iv.target_team_name.strip().lower() in target_filter_set
+                or (iv.target_telegram_username or "").strip().lstrip("@").lower() in target_filter_set
+            ]
+            filtered_pool = [
+                ld
+                for ld in lead_pool
+                if any(
+                    tok in f"{ld.get('target_id', '')} {ld.get('summary', '')}".lower()
+                    for tok in target_filter_set
+                )
+            ]
+            if filtered_pool:
+                lead_pool = filtered_pool
+
+        # Layer 2: Inject a dedicated `interview_receipts` storyline lead when fresh quotes exist
+        if unused_interviews and (forced_angle == "interview_receipts" or "interview_receipts" not in excluded_angles_norm):
+            chosen_iv = next(
+                (
+                    iv
+                    for iv in unused_interviews
+                    if (iv.transcript_english or "").strip()
+                    and not _is_target_excluded(
+                        f"player:{iv.target_player_name}",
+                        excluded_prefixed,
+                        excluded_team_names,
+                    )
+                ),
+                None,
+            )
+            if chosen_iv is None:
+                chosen_iv = next(
+                    (iv for iv in unused_interviews if (iv.transcript_english or "").strip()),
+                    None,
+                )
+            if chosen_iv is not None:
+                quote_snippet = (chosen_iv.transcript_english or "").strip()[:240]
+                receipt_lead = {
+                    "type": "interview_receipts",
+                    "bucket": BUCKET_MATCH_DRAMA,
+                    "polarity": "negative",
+                    "severity": 100.0 if forced_angle == "interview_receipts" else 72.0,
+                    "target_id": f"player:{chosen_iv.target_player_name}",
+                    "summary": (
+                        f"{chosen_iv.target_player_name} ({chosen_iv.target_team_name}) gave a post-match quote "
+                        f"after MW{chosen_iv.matchweek} ({chosen_iv.home_team_name} {chosen_iv.home_score}-"
+                        f"{chosen_iv.away_score} {chosen_iv.away_team_name}): \"{quote_snippet}\""
+                    ),
+                }
+                if forced_angle == "interview_receipts":
+                    lead_pool = [receipt_lead]
+                else:
+                    lead_pool = [*lead_pool, receipt_lead]
+
+        candidate_leads = _weighted_bucket_sample(lead_pool, category_weights=category_weights, k=3)
+
+        # Layer 1: Only pass quotes relevant to the sampled leads (unless forced_angle == 'interview_receipts')
+        lead_text_low = " ".join(
+            f"{ld.get('target_id', '')} {ld.get('summary', '')}" for ld in candidate_leads
+        ).lower()
+        relevant_interviews = [
+            iv
+            for iv in unused_interviews
+            if iv.id is not None
+            and (iv.transcript_english or "").strip()
+            and (
+                forced_angle == "interview_receipts"
+                or iv.target_player_name.lower() in lead_text_low
+                or iv.target_team_name.lower() in lead_text_low
+            )
+        ]
+        scored_interviews = sorted(
+            relevant_interviews,
+            key=lambda iv: iv.answered_at or iv.asked_at,
+            reverse=True,
+        )[:interview_quotes_limit]
+
+        interview_quote_payloads: List[Dict[str, Any]] = [
+            {
+                "interview_id": int(iv.id),
+                "player": iv.target_player_name,
+                "team": iv.target_team_name,
+                "mw": iv.matchweek,
+                "scoreline": f"{iv.home_team_name} {iv.home_score}-{iv.away_score} {iv.away_team_name}",
+                "role_slot": iv.role_slot,
+                "question_angle": iv.question_angle,
+                "question": iv.question_text[:180],
+                "english_quote": (iv.transcript_english or "").strip()[:320],
+            }
+            for iv in scored_interviews
+            if iv.id is not None
+        ]
+        offered_interview_ids = {int(q["interview_id"]) for q in interview_quote_payloads}
 
         research_prompt = build_stage1_research_brief(
             current_matchweek=snapshot.current_matchweek,
@@ -424,6 +539,7 @@ class HaterCentralFeature(BaseFeature):
             excluded_angles=excluded_angles,
             is_off_season=is_off_season,
             loaded_season_id=loaded_season_id,
+            interview_quotes=interview_quote_payloads,
         )
         tools = build_gemini_tools(snapshot)
         dossier, tools_used = await self._gather_tool_dossier(
@@ -452,6 +568,7 @@ class HaterCentralFeature(BaseFeature):
             is_off_season=is_off_season,
             loaded_season_id=loaded_season_id,
             previous_season_ref=previous_season_ref,
+            interview_quotes=interview_quote_payloads,
         )
         text_turn = await llm_runner.call_text_with_meta(
             writer_prompt,
@@ -496,6 +613,10 @@ class HaterCentralFeature(BaseFeature):
                 logger.warning("Tweet card PNG rendering failed (%s); falling back to plain text.", exc)
                 png_bytes = None
 
+        valid_used_interview_ids = tuple(
+            i for i in parsed.used_interview_ids if i in offered_interview_ids
+        )
+
         return FeatureResult(
             text=framed_text,
             primary_targets=guarded_primary,
@@ -507,5 +628,6 @@ class HaterCentralFeature(BaseFeature):
             tools_used=tools_used,
             writer_model=text_turn.writer_model_label,
             matchweek=snapshot.current_matchweek,
+            used_interview_ids=valid_used_interview_ids,
             image_bytes=png_bytes,
         )

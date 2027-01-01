@@ -63,6 +63,7 @@ preferred_angles:
   - "home_away_collapse: massive home vs. away PPG split where a team crumbles completely at one venue"
   - "gd_table_illusion: fake top-half contender sitting high on a weak or negative Goal Difference while teams below have better GD"
   - "deadline_dodger: leaving active-matchweek fixtures pending or disputed while the rest of the league waits"
+  - "interview_receipts: weaponizing a player's own post-match press conference quote verbatim against their embarrassing stats, table gap, or loss"
 
 guardrails:
   - "STRICT DATA GROUNDING: Every statistic (goals, assists, MVP points, shares/percentages, scorelines, ranks, match counts, streaks) MUST come verbatim from a tool response in this turn — NEVER invent, guess, or round any number"

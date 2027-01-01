@@ -40,6 +40,8 @@ async def _run(
     force_text: bool,
     memory_only: bool,
     season_id: Optional[int] = None,
+    target_filter: Optional[str] = None,
+    forced_angle: Optional[str] = None,
 ) -> None:
     settings = Settings.from_env()
     settings.validate_required(require_telegram=send)
@@ -76,14 +78,22 @@ async def _run(
     await state_store.ensure_schema()
 
     for idx in range(1, max(1, count) + 1):
-        result = await feature.generate(
-            snapshot=snapshot,
-            state_store=state_store,
-            llm_runner=llm_runner,
-            forced_format=forced_format,
-            force_text=force_text,
-            tweet_card_override=settings.tweet_card_image_override,
-        )
+        gen_kwargs = {
+            "snapshot": snapshot,
+            "state_store": state_store,
+            "llm_runner": llm_runner,
+            "forced_format": forced_format,
+            "force_text": force_text,
+            "tweet_card_override": settings.tweet_card_image_override,
+        }
+        if feature.name == "hater_central":
+            if target_filter:
+                gen_kwargs["target_filter"] = [
+                    t.strip() for t in target_filter.split(",") if t.strip()
+                ]
+            if forced_angle:
+                gen_kwargs["forced_angle"] = forced_angle
+        result = await feature.generate(**gen_kwargs)
 
         print(f"\n{'=' * 55} [Post {idx}/{max(1, count)}]")
         if show_scratchpad and result.scratchpad:
@@ -93,7 +103,8 @@ async def _run(
         print(
             f"meta -> angle={result.angle} | format={result.format_style} "
             f"| primary={result.primary_targets} | focal={result.focal_targets} "
-            f"| slander={result.slander_names} | model={result.writer_model}"
+            f"| slander={result.slander_names} | interviews={result.used_interview_ids} "
+            f"| model={result.writer_model}"
         )
 
         png_bytes = result.image_bytes
@@ -157,6 +168,8 @@ async def _run(
                 telegram_message_id=msg_id,
             )
         )
+        if send and feature.name == "hater_central" and result.used_interview_ids:
+            await state_store.mark_interviews_used_by_hater_central(result.used_interview_ids)
 
 
 def main() -> None:
@@ -173,6 +186,8 @@ def main() -> None:
     parser.add_argument("--text-only", action="store_true", help="Force plain-text Telegram delivery even if tweet_card_image=true")
     parser.add_argument("--memory-only", action="store_true", help="Use in-memory StateStore instead of STATE_DATABASE_URL for this run")
     parser.add_argument("--season", type=int, default=None, help="Optional season_id override (e.g. --season 1)")
+    parser.add_argument("--target", default=None, help="Comma-separated target player/team filter for hater_central (e.g. Chitin,gaurav,PRIYANK)")
+    parser.add_argument("--angle", default=None, help="Force an angle for hater_central (e.g. interview_receipts)")
     args = parser.parse_args()
 
     if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
@@ -190,6 +205,8 @@ def main() -> None:
             force_text=bool(args.text_only),
             memory_only=bool(args.memory_only),
             season_id=args.season,
+            target_filter=args.target,
+            forced_angle=args.angle,
         )
     )
 

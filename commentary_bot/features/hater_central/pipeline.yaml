@@ -24,12 +24,14 @@ options:
   tool_rounds: 2               # Number of Stage 1 researcher tool-calling waves (Wave 1 = breadth, Wave 2 = surgical drill-down)
   max_tool_calls_per_wave: 5   # Maximum parallel tool executions allowed inside a single researcher wave
   slander_names_history_limit: 10  # How many recent posts' slander_names are shown to the writer (Option B: prefer fresh, allow callbacks)
+  interview_quotes_limit: 8        # Max recent English player interview quotes injected as receipts
   # Optional per-angle severity multipliers applied before 3-bucket weighted sampling (1.0 = neutral):
   category_weights:
     empty_calorie_mvp: 1.00
     duo_passenger: 1.00
     blowout_loss: 1.00
     goal_fest: 1.00
+    interview_receipts: 1.00
 
 # Named LLM stages executed by `GeminiRunner`.
 # Waterfall traversal order per stage:
@@ -64,9 +66,9 @@ stages:
     backoff_sec: 3.0           # Base delay before retrying transient 503 high-demand spikes
     temperature: 1.0           # High creativity for original slander names and comedic angles
     models:
-      # # Testing override: use flash-lite first to save 4-hydrogen quota
-      # - model: gemini-3.5-flash-lite
-      #   efforts: [LOW]
+      # Testing override: use flash-lite first to save 4-hydrogen / 3.8-flash quota
+      - model: gemini-3.5-flash-lite
+        efforts: [LOW]
 
       # Primary writer: API 1 (HIGH -> MEDIUM -> LOW) -> API 2 (HIGH -> MEDIUM -> LOW)
       - model: gemini-4-hydrogen

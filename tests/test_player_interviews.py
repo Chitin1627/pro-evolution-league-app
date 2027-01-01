@@ -517,5 +517,95 @@ class TestInterviewListener(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transcriber.calls, 0)
 
 
+class TestHaterCentralInterviewIntegration(unittest.IsolatedAsyncioTestCase):
+    async def test_state_store_hater_central_usage_tracking_and_parser(self) -> None:
+        from commentary_bot.features.hater_central.feature import HaterCentralFeature
+        from commentary_bot.features.hater_central.parser import parse_llm_json
+        from commentary_bot.features.hater_central.prompts import build_stage2_writer_brief
+
+        # Startup validation of updated pipeline.yaml + persona.yaml
+        HaterCentralFeature().validate_startup()
+
+        store = MemoryStateStore()
+        saved = await store.save_interview_questions(
+            [
+                InterviewRecord(
+                    season_id=1,
+                    match_id=223,
+                    matchweek=5,
+                    question_index=1,
+                    role_slot="loser",
+                    home_team_id=4,
+                    home_team_name="NOT PAID ENOUGH",
+                    away_team_id=1,
+                    away_team_name="Galaxy11",
+                    home_score=3,
+                    away_score=1,
+                    target_app_user_id=4,
+                    target_player_name="gaurav",
+                    target_team_id=1,
+                    target_team_name="Galaxy11",
+                    target_telegram_user_id=1326526651,
+                    question_text="Masking a team collapse?",
+                    telegram_message_id=1750,
+                )
+            ]
+        )
+        iv_id = saved[0].id
+        assert iv_id is not None
+        await store.record_interview_answer(
+            iv_id,
+            reply_message_id=1754,
+            responder_telegram_user_id=1326526651,
+            responder_telegram_username="GauravChanda",
+            audio_file_id="f1",
+            audio_mime_type="audio/ogg",
+            audio_duration_sec=35,
+            transcript_original="Hindi text",
+            transcript_english="Show some respect to us, bro.",
+            transcription_model="gemini-transcribe-1",
+            translation_model="gemini-3.5-flash-lite",
+        )
+
+        unused_before = await store.get_recent_answered_interviews(
+            season_id=1, limit=5, unused_by_hater_central_only=True
+        )
+        self.assertEqual(len(unused_before), 1)
+        self.assertEqual(unused_before[0].id, iv_id)
+
+        await store.mark_interviews_used_by_hater_central([iv_id])
+        unused_after = await store.get_recent_answered_interviews(
+            season_id=1, limit=5, unused_by_hater_central_only=True
+        )
+        self.assertEqual(unused_after, [])
+
+        # Parser extracts used_interview_ids
+        parsed = parse_llm_json(
+            '{"scratchpad":"x","text":"Hater Central (@TheHaterCentral) · 3m\\nRoast text\\n💬 10 🔁 2 ❤️ 50",'
+            '"primary_targets":["player:gaurav"],"focal_targets":["player:gaurav"],'
+            '"slander_names":{"gaurav":"Cry-rav"},"angle":"interview_receipts",'
+            '"format_style":"narrative_roast","used_interview_ids":[5, "invalid", 5]}',
+            default_format="narrative_roast",
+        )
+        self.assertEqual(parsed.used_interview_ids, (5,))
+        self.assertEqual(parsed.angle, "interview_receipts")
+
+        # Stage 2 writer brief includes VERIFIED_PLAYER_INTERVIEW_QUOTES
+        brief = build_stage2_writer_brief(
+            current_matchweek=5,
+            max_official_mw=5,
+            candidate_leads=[],
+            preferred_format="narrative_roast",
+            excluded_targets=[],
+            excluded_angles=[],
+            recent_posts=[],
+            recent_slander_names={},
+            dossier=[],
+            interview_quotes=[{"interview_id": iv_id, "player": "gaurav", "english_quote": "Show some respect to us, bro."}],
+        )
+        self.assertIn("<VERIFIED_PLAYER_INTERVIEW_QUOTES>", brief)
+        self.assertIn("Show some respect to us, bro.", brief)
+
+
 if __name__ == "__main__":
     unittest.main()

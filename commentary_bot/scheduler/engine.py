@@ -263,6 +263,10 @@ class SchedulerEngine:
                     telegram_message_id=msg_id,
                 )
             )
+            if feature.name == "hater_central" and result.used_interview_ids:
+                await self._state_store.mark_interviews_used_by_hater_central(
+                    result.used_interview_ids
+                )
             self._last_any_post_at = datetime.now(IST)
             self._failure_streaks[feature_name] = 0
             logger.info(
