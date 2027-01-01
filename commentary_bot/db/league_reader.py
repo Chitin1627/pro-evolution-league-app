@@ -110,32 +110,35 @@ async def fetch_settings(conn: psycopg.AsyncConnection[Any]) -> Dict[str, Any]:
         "track_points": _bool("track_points", True),
         "track_goals": _bool("track_goals", True),
         "track_assists": _bool("track_assists", True),
+        "current_season_id": _int("current_season_id", 1),
     }
 
 
 async def fetch_teams(
     conn: psycopg.AsyncConnection[Any],
     team_id: Optional[int] = None,
+    season_id: Optional[int] = None,
 ) -> List[TeamRecord]:
-    """Fetch teams from `public.teams`, optionally filtered by `team_id`."""
+    """Fetch teams from `public.teams`, optionally filtered by `team_id` and/or `season_id`."""
+    clauses: List[str] = []
+    params: List[Any] = []
     if team_id is not None:
-        cur = await conn.execute(
-            """
-            SELECT id, name, leader_id, player1_id, player2_id
-            FROM public.teams
-            WHERE id = %s
-            ORDER BY id ASC;
-            """,
-            (int(team_id),),
-        )
-    else:
-        cur = await conn.execute(
-            """
-            SELECT id, name, leader_id, player1_id, player2_id
-            FROM public.teams
-            ORDER BY id ASC;
-            """
-        )
+        clauses.append("id = %s")
+        params.append(int(team_id))
+    if season_id is not None:
+        clauses.append("season_id = %s")
+        params.append(int(season_id))
+
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    cur = await conn.execute(
+        f"""
+        SELECT id, name, leader_id, player1_id, player2_id
+        FROM public.teams
+        {where_sql}
+        ORDER BY id ASC;
+        """,
+        tuple(params),
+    )
 
     rows = await cur.fetchall()
     return [
@@ -153,27 +156,32 @@ async def fetch_teams(
 async def fetch_players(
     conn: psycopg.AsyncConnection[Any],
     user_id: Optional[int] = None,
+    season_id: Optional[int] = None,
 ) -> List[PlayerRecord]:
     """Fetch non-admin players (never reads `hashed_password` or `preferences`)."""
+    clauses: List[str] = ["u.is_admin = FALSE"]
+    params: List[Any] = []
+
     if user_id is not None:
-        cur = await conn.execute(
-            """
-            SELECT id, name, efootball_username
-            FROM public.users
-            WHERE is_admin = FALSE AND id = %s
-            ORDER BY id ASC;
-            """,
-            (int(user_id),),
+        clauses.append("u.id = %s")
+        params.append(int(user_id))
+    if season_id is not None:
+        clauses.append(
+            "(EXISTS (SELECT 1 FROM public.season_players sp WHERE sp.season_id = %s AND sp.user_id = u.id) "
+            "OR EXISTS (SELECT 1 FROM public.teams t WHERE t.season_id = %s AND (t.player1_id = u.id OR t.player2_id = u.id)))"
         )
-    else:
-        cur = await conn.execute(
-            """
-            SELECT id, name, efootball_username
-            FROM public.users
-            WHERE is_admin = FALSE
-            ORDER BY id ASC;
-            """
-        )
+        params.extend([int(season_id), int(season_id)])
+
+    where_sql = "WHERE " + " AND ".join(clauses)
+    cur = await conn.execute(
+        f"""
+        SELECT u.id, u.name, u.efootball_username
+        FROM public.users u
+        {where_sql}
+        ORDER BY u.id ASC;
+        """,
+        tuple(params),
+    )
 
     rows = await cur.fetchall()
     return [
@@ -191,6 +199,7 @@ async def fetch_matches(
     matchweek: Optional[int] = None,
     team_id: Optional[int] = None,
     status: Optional[str] = None,
+    season_id: Optional[int] = None,
 ) -> List[MatchRecord]:
     """
     Fetch fixtures from `public.matches`.
@@ -199,6 +208,9 @@ async def fetch_matches(
     clauses: List[str] = []
     params: List[Any] = []
 
+    if season_id is not None:
+        clauses.append("season_id = %s")
+        params.append(int(season_id))
     if matchweek is not None:
         clauses.append("matchweek = %s")
         params.append(int(matchweek))
@@ -246,6 +258,7 @@ async def fetch_match_stats(
     matchweek: Optional[int] = None,
     user_id: Optional[int] = None,
     accepted_only: bool = True,
+    season_id: Optional[int] = None,
 ) -> List[MatchStatRecord]:
     """
     Fetch individual player match stats from `public.match_stats`.
@@ -254,6 +267,9 @@ async def fetch_match_stats(
     clauses: List[str] = []
     params: List[Any] = []
 
+    if season_id is not None:
+        clauses.append("m.season_id = %s")
+        params.append(int(season_id))
     if accepted_only:
         clauses.append("UPPER(m.status::text) = 'ACCEPTED'")
     if matchweek is not None:
@@ -293,7 +309,7 @@ async def fetch_league_bundle(
     check_season_live: bool = True,
 ) -> Optional[LeagueBundle]:
     """
-    Open 1 short-lived read-only connection, fetch all season primitives, and close
+    Open 1 short-lived read-only connection, fetch all active-season primitives, and close
     immediately so NeonDB scales to zero. Retries transient NeonDB cold-start errors.
     Returns `None` if `season_live` is False.
     """
@@ -310,10 +326,13 @@ async def fetch_league_bundle(
                     if check_season_live and not settings["season_live"]:
                         return None
 
-                    teams = await fetch_teams(conn)
-                    players = await fetch_players(conn)
-                    matches = await fetch_matches(conn)
-                    match_stats = await fetch_match_stats(conn, accepted_only=True)
+                    sid = int(settings.get("current_season_id", 1))
+                    teams = await fetch_teams(conn, season_id=sid)
+                    players = await fetch_players(conn, season_id=sid)
+                    matches = await fetch_matches(conn, season_id=sid)
+                    match_stats = await fetch_match_stats(
+                        conn, accepted_only=True, season_id=sid
+                    )
                     return LeagueBundle(
                         settings=settings,
                         teams=teams,

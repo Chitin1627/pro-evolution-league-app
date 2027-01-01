@@ -5,6 +5,8 @@ __pycache__
 *.pyd
 .env
 efootball_league.db
+google_client_cred.json
 .git
 .gitignore
-
+tests
+scripts

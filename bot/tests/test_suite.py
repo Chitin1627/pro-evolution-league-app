@@ -230,9 +230,9 @@ def test_render_direct_telegram_push_and_cutoff_idempotency() -> None:
     for p in players:
         db.refresh(p)
 
-    t1 = Team(name="Alpha FC", leader_id=players[0].id, player1_id=players[0].id, player2_id=players[1].id)
-    t2 = Team(name="Beta United", leader_id=players[2].id, player1_id=players[2].id, player2_id=players[3].id)
-    t3 = Team(name="Gamma City", leader_id=players[4].id, player1_id=players[4].id, player2_id=players[5].id)
+    t1 = Team(season_id=1, name="Alpha FC", leader_id=players[0].id, player1_id=players[0].id, player2_id=players[1].id)
+    t2 = Team(season_id=1, name="Beta United", leader_id=players[2].id, player1_id=players[2].id, player2_id=players[3].id)
+    t3 = Team(season_id=1, name="Gamma City", leader_id=players[4].id, player1_id=players[4].id, player2_id=players[5].id)
     db.add_all([t1, t2, t3])
     db.commit()
 
@@ -255,6 +255,11 @@ def test_render_direct_telegram_push_and_cutoff_idempotency() -> None:
     def fake_tg_urlopen(req, timeout=20):
         nonlocal next_msg_id
         method = req.full_url.rsplit("/", 1)[-1]
+        if method == "sendPhoto":
+            raw_str = req.data.decode("utf-8", errors="ignore")
+            tg_calls.append((method, {"caption": raw_str}))
+            next_msg_id += 1
+            return DummyTgResp({"ok": True, "result": {"message_id": next_msg_id}})
         body = json.loads(req.data.decode("utf-8"))
         tg_calls.append((method, body))
         if method == "sendMessage":
@@ -339,7 +344,11 @@ def test_render_direct_telegram_push_and_cutoff_idempotency() -> None:
             db=db,
         )
         bot_webhook._executor.submit(lambda: None).result(timeout=5)
-        sent_texts = [b["text"] for m, b in tg_calls if m == "sendMessage"]
+        sent_texts = [
+            b.get("text") or b.get("caption", "")
+            for m, b in tg_calls
+            if m in ("sendMessage", "sendPhoto")
+        ]
         assert any("Official Match Result" in t for t in sent_texts)
         assert any("Matchweek 1 Complete!" in t for t in sent_texts)
 

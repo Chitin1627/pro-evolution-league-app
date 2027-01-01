@@ -3,7 +3,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session, joinedload
 
-from app.auth import get_system_settings_model
+from app.auth import get_active_season, get_system_settings_model
 from app.database import SessionLocal
 from app.models import Match, MatchStat, MatchStatus, Team
 from app.schemas import MatchOut
@@ -32,9 +32,12 @@ def emit_bot_event(payload: Dict[str, Any]) -> Optional[Future]:
     return _executor.submit(dispatch_event_to_telegram, payload, _session_factory)
 
 
-def serialize_week_matches(db: Session, matchweek: int) -> List[Dict[str, Any]]:
-    """Load and serialize all fixtures for a given matchweek as JSON-ready dicts."""
-    teams = db.query(Team).all()
+def serialize_week_matches(
+    db: Session, matchweek: int, season_id: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    """Load and serialize all fixtures for a given matchweek in the active (or specified) season."""
+    sid = season_id if season_id is not None else get_active_season(db).id
+    teams = db.query(Team).filter(Team.season_id == sid).all()
     user_team_lookup: Dict[int, int] = {}
     for t in teams:
         user_team_lookup[t.player1_id] = t.id
@@ -49,7 +52,7 @@ def serialize_week_matches(db: Session, matchweek: int) -> List[Dict[str, Any]]:
             joinedload(Match.away_team).joinedload(Team.player2),
             joinedload(Match.player_stats).joinedload(MatchStat.user),
         )
-        .filter(Match.matchweek == matchweek)
+        .filter(Match.season_id == sid, Match.matchweek == matchweek)
         .order_by(Match.id.asc())
         .all()
     )
@@ -59,14 +62,22 @@ def serialize_week_matches(db: Session, matchweek: int) -> List[Dict[str, Any]]:
     ]
 
 
-def is_matchweek_complete(db: Session, matchweek: int) -> bool:
+def is_matchweek_complete(
+    db: Session, matchweek: int, season_id: Optional[int] = None
+) -> bool:
     """Return True if the matchweek has fixtures and none remain pending/submitted/disputed."""
-    total = db.query(Match.id).filter(Match.matchweek == matchweek).count()
+    sid = season_id if season_id is not None else get_active_season(db).id
+    total = (
+        db.query(Match.id)
+        .filter(Match.season_id == sid, Match.matchweek == matchweek)
+        .count()
+    )
     if total == 0:
         return False
     unfinished = (
         db.query(Match.id)
         .filter(
+            Match.season_id == sid,
             Match.matchweek == matchweek,
             Match.status.in_(
                 (MatchStatus.PENDING, MatchStatus.SUBMITTED, MatchStatus.DISPUTED)

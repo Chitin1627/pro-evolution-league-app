@@ -7,18 +7,67 @@ const app = {
     token: localStorage.getItem('ef_jwt_token') || null,
     user: null,
     settings: null,
+    seasons: [],
+    selectedSeasonId: null,
     currentView: 'dashboard',
+    navRequestId: 0,
     preferencesList: [],
     draggedPrefIndex: null,
     allMatchesCache: [],
     selectedFixtureMw: 'all',
 
+    resetToken: null,
+
     // -----------------------------------------------------------------------
     // Initialization & API Helper
     // -----------------------------------------------------------------------
     async init() {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.remove('hidden');
+
+        window.addEventListener('popstate', () => this.handleRouteChange());
         await this.fetchPublicSettings();
+
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+            return;
+        }
+        if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+            return;
+        }
+
         if (this.token) {
+            try {
+                const [, me] = await Promise.all([
+                    this.fetchPublicSettings(),
+                    this.api('/api/auth/me'),
+                ]);
+                this.user = me;
+                this.updateNavigationUI();
+                if (bootEl) bootEl.classList.add('hidden');
+                this.navigate('dashboard');
+            } catch (err) {
+                if (bootEl) bootEl.classList.add('hidden');
+                this.logout(false);
+            }
+        } else {
+            await this.fetchPublicSettings();
+            if (bootEl) bootEl.classList.add('hidden');
+            this.showAuthView();
+        }
+    },
+
+    async handleRouteChange() {
+        const path = window.location.pathname;
+        if (path === '/forgot-password') {
+            this.showForgotPasswordView(false);
+        } else if (path === '/reset-password') {
+            await this.showResetPasswordView(false);
+        } else if (this.user) {
+            this.navigate(this.currentView || 'dashboard');
+        } else if (this.token) {
             try {
                 this.user = await this.api('/api/auth/me');
                 this.updateNavigationUI();
@@ -113,14 +162,378 @@ const app = {
     },
 
     // -----------------------------------------------------------------------
+    // Skeleton Loading Renderers
+    // -----------------------------------------------------------------------
+    skeletonMatchCardHtml() {
+        return `
+            <div class="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 sm:p-5 space-y-4" aria-hidden="true">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <div class="skeleton h-5 w-14"></div>
+                        <div class="skeleton h-5 w-28 rounded-full"></div>
+                    </div>
+                    <div class="skeleton h-3.5 w-40"></div>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-7 items-center gap-4 py-1">
+                    <div class="md:col-span-3 flex flex-col md:items-end space-y-2">
+                        <div class="skeleton h-5 w-40"></div>
+                        <div class="skeleton h-3 w-52 max-w-full"></div>
+                    </div>
+                    <div class="md:col-span-1 flex items-center justify-center">
+                        <div class="skeleton h-10 w-20 rounded-xl"></div>
+                    </div>
+                    <div class="md:col-span-3 flex flex-col items-start space-y-2">
+                        <div class="skeleton h-5 w-40"></div>
+                        <div class="skeleton h-3 w-52 max-w-full"></div>
+                    </div>
+                </div>
+            </div>
+        `;
+    },
+
+    renderDashboardSkeleton() {
+        const cardsEl = document.getElementById('dashboard-summary-cards');
+        const listEl = document.getElementById('dashboard-fixtures-list');
+        if (cardsEl) {
+            cardsEl.innerHTML = Array.from({ length: 3 }, () => `
+                <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5" aria-hidden="true">
+                    <div class="skeleton h-3 w-28"></div>
+                    <div class="skeleton h-6 w-40"></div>
+                    <div class="skeleton h-3 w-36"></div>
+                </div>
+            `).join('');
+        }
+        if (listEl) {
+            listEl.innerHTML = this.skeletonMatchCardHtml() + this.skeletonMatchCardHtml();
+        }
+    },
+
+    renderPreferencesSkeleton() {
+        const container = document.getElementById('preferences-list');
+        if (!container) return;
+        container.innerHTML = Array.from({ length: 6 }, () => `
+            <div class="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-slate-800 bg-slate-950/90" aria-hidden="true">
+                <div class="flex items-center gap-3.5">
+                    <div class="skeleton w-8 h-8 rounded-lg"></div>
+                    <div class="space-y-1.5">
+                        <div class="skeleton h-4 w-36"></div>
+                        <div class="skeleton h-3 w-24"></div>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <div class="skeleton h-7 w-8 rounded-lg"></div>
+                    <div class="skeleton h-7 w-8 rounded-lg"></div>
+                </div>
+            </div>
+        `).join('');
+    },
+
+    renderMyTeamSkeleton() {
+        const container = document.getElementById('my-team-container');
+        if (!container) return;
+        container.innerHTML = `
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 sm:p-8 space-y-6" aria-hidden="true">
+                <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                    <div class="space-y-2">
+                        <div class="skeleton h-5 w-28"></div>
+                        <div class="skeleton h-7 w-52"></div>
+                    </div>
+                    <div class="space-y-1.5 text-right">
+                        <div class="skeleton h-3 w-20 ml-auto"></div>
+                        <div class="skeleton h-4 w-32 ml-auto"></div>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    ${Array.from({ length: 2 }, () => `
+                        <div class="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2">
+                            <div class="skeleton h-3 w-24"></div>
+                            <div class="skeleton h-5 w-36"></div>
+                            <div class="skeleton h-3 w-28"></div>
+                        </div>
+                    `).join('')}
+                </div>
+                <div class="space-y-4 pt-4 border-t border-slate-800">
+                    <div class="skeleton h-4 w-44"></div>
+                    <div class="skeleton h-10 w-full rounded-xl"></div>
+                    <div class="skeleton h-10 w-full rounded-xl"></div>
+                    <div class="skeleton h-9 w-36 rounded-xl"></div>
+                </div>
+            </div>
+        `;
+    },
+
+    renderAllFixturesSkeleton() {
+        const filterEl = document.getElementById('fixtures-mw-filter');
+        const container = document.getElementById('all-fixtures-container');
+        if (filterEl) {
+            filterEl.innerHTML = Array.from({ length: 5 }, (_, i) => `
+                <div class="skeleton h-7 ${i === 0 ? 'w-20' : 'w-14'} rounded-lg" aria-hidden="true"></div>
+            `).join('');
+        }
+        if (container) {
+            container.innerHTML = Array.from({ length: 2 }, () => `
+                <div class="space-y-3" aria-hidden="true">
+                    <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                        <div class="skeleton h-5 w-32"></div>
+                        <div class="skeleton h-3.5 w-44"></div>
+                    </div>
+                    <div class="space-y-3">
+                        ${this.skeletonMatchCardHtml()}
+                        ${this.skeletonMatchCardHtml()}
+                    </div>
+                </div>
+            `).join('');
+        }
+    },
+
+    renderStandingsSkeleton() {
+        const tbody = document.getElementById('standings-tbody');
+        if (!tbody) return;
+        tbody.innerHTML = Array.from({ length: 6 }, () => `
+            <tr aria-hidden="true">
+                <td class="py-3.5 px-4 text-center"><div class="skeleton w-7 h-7 rounded-lg mx-auto"></div></td>
+                <td class="py-3.5 px-4 space-y-1.5">
+                    <div class="skeleton h-4 w-40"></div>
+                    <div class="skeleton h-3 w-56 max-w-full"></div>
+                </td>
+                ${Array.from({ length: 7 }, () => '<td class="py-3.5 px-3"><div class="skeleton h-4 w-7 mx-auto"></div></td>').join('')}
+                <td class="py-3.5 px-4"><div class="skeleton h-5 w-8 mx-auto"></div></td>
+            </tr>
+        `).join('');
+    },
+
+    renderTeamDirectorySkeleton() {
+        const grid = document.getElementById('team-directory-grid');
+        if (!grid) return;
+        grid.innerHTML = Array.from({ length: 6 }, () => `
+            <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4" aria-hidden="true">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="skeleton h-5 w-16"></div>
+                    <div class="skeleton h-4 w-28"></div>
+                </div>
+                <div class="skeleton h-6 w-44"></div>
+                <div class="space-y-2 pt-3 border-t border-slate-800/80">
+                    ${Array.from({ length: 2 }, () => `
+                        <div class="rounded-xl bg-slate-950/70 px-3 py-2.5 border border-slate-800/60 space-y-1.5">
+                            <div class="skeleton h-3.5 w-32"></div>
+                            <div class="skeleton h-3 w-24"></div>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `).join('');
+    },
+
+    renderLeaderboardSkeleton() {
+        const thead = document.getElementById('leaderboard-thead');
+        const tbody = document.getElementById('leaderboard-tbody');
+        const s = this.settings || { track_points: true, track_goals: true, track_assists: true };
+        if (thead) {
+            thead.innerHTML = `
+                <tr class="border-b border-slate-800 bg-slate-950/60 text-xs font-bold uppercase tracking-wider text-slate-400">
+                    <th class="py-3.5 px-4 w-16 text-center">Rank</th>
+                    <th class="py-3.5 px-4">Player</th>
+                    <th class="py-3.5 px-4">2v2 Team</th>
+                    <th class="py-3.5 px-3 text-center">Matches</th>
+                    ${s.track_points ? '<th class="py-3.5 px-4 text-center text-emerald-400">Total Points</th><th class="py-3.5 px-3 text-center">Avg Pts</th>' : ''}
+                    ${s.track_goals ? '<th class="py-3.5 px-3 text-center">Goals</th>' : ''}
+                    ${s.track_assists ? '<th class="py-3.5 px-3 text-center">Assists</th>' : ''}
+                </tr>
+            `;
+        }
+        if (!tbody) return;
+        const statCols = (s.track_points ? 2 : 0) + (s.track_goals ? 1 : 0) + (s.track_assists ? 1 : 0);
+        tbody.innerHTML = Array.from({ length: 8 }, () => `
+            <tr aria-hidden="true">
+                <td class="py-3.5 px-4 text-center"><div class="skeleton w-7 h-7 rounded-lg mx-auto"></div></td>
+                <td class="py-3.5 px-4 space-y-1.5">
+                    <div class="skeleton h-4 w-32"></div>
+                    <div class="skeleton h-3 w-24"></div>
+                </td>
+                <td class="py-3.5 px-4"><div class="skeleton h-3.5 w-32"></div></td>
+                <td class="py-3.5 px-3"><div class="skeleton h-4 w-8 mx-auto"></div></td>
+                ${Array.from({ length: statCols }, () => '<td class="py-3.5 px-3"><div class="skeleton h-4 w-12 mx-auto"></div></td>').join('')}
+            </tr>
+        `).join('');
+    },
+
+    renderAdminSkeleton() {
+        const seasonCard = document.getElementById('admin-season-card');
+        if (seasonCard) {
+            seasonCard.innerHTML = `
+                <div class="flex flex-wrap items-center justify-between gap-4" aria-hidden="true">
+                    <div class="space-y-2">
+                        <div class="flex items-center gap-2">
+                            <div class="skeleton h-4 w-24"></div>
+                            <div class="skeleton h-5 w-28 rounded-full"></div>
+                            <div class="skeleton h-4 w-32"></div>
+                        </div>
+                        <div class="skeleton h-3.5 w-64 max-w-full"></div>
+                    </div>
+                    <div class="skeleton h-9 w-36 rounded-xl"></div>
+                </div>
+            `;
+        }
+        const toggles = document.getElementById('admin-toggles-container');
+        if (toggles) {
+            toggles.innerHTML = Array.from({ length: 7 }, () => `
+                <div class="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-950/70 border border-slate-800" aria-hidden="true">
+                    <div class="space-y-1.5 flex-1">
+                        <div class="skeleton h-4 w-48 max-w-full"></div>
+                        <div class="skeleton h-3 w-64 max-w-full"></div>
+                    </div>
+                    <div class="skeleton h-7 w-14 rounded-lg"></div>
+                </div>
+            `).join('');
+        }
+        const engine = document.getElementById('admin-engine-controls');
+        if (engine) {
+            engine.innerHTML = Array.from({ length: 3 }, () => `
+                <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3" aria-hidden="true">
+                    <div class="flex items-center justify-between">
+                        <div class="skeleton h-4 w-44"></div>
+                        <div class="skeleton h-3.5 w-24"></div>
+                    </div>
+                    <div class="skeleton h-3.5 w-full"></div>
+                    <div class="skeleton h-9 w-full rounded-xl"></div>
+                </div>
+            `).join('');
+        }
+        const disputes = document.getElementById('admin-disputes-list');
+        if (disputes) {
+            disputes.innerHTML = '<div class="skeleton h-14 w-full rounded-xl" aria-hidden="true"></div>';
+        }
+        const matches = document.getElementById('admin-matches-list');
+        if (matches) {
+            matches.innerHTML = Array.from({ length: 4 }, () => `
+                <div class="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 flex items-center justify-between gap-3" aria-hidden="true">
+                    <div class="flex items-center gap-3">
+                        <div class="skeleton h-6 w-14"></div>
+                        <div class="space-y-1.5">
+                            <div class="skeleton h-4 w-52"></div>
+                            <div class="skeleton h-4 w-28 rounded-full"></div>
+                        </div>
+                    </div>
+                    <div class="skeleton h-8 w-32 rounded-xl"></div>
+                </div>
+            `).join('');
+        }
+        const usersTbody = document.getElementById('admin-users-tbody');
+        if (usersTbody) {
+            usersTbody.innerHTML = Array.from({ length: 6 }, () => `
+                <tr aria-hidden="true">
+                    <td class="py-3 px-4"><div class="skeleton h-3.5 w-8"></div></td>
+                    <td class="py-3 px-4"><div class="skeleton h-4 w-28"></div></td>
+                    <td class="py-3 px-4"><div class="skeleton h-3.5 w-24"></div></td>
+                    <td class="py-3 px-4"><div class="skeleton h-5 w-14"></div></td>
+                    <td class="py-3 px-4"><div class="skeleton h-6 w-20 rounded-lg"></div></td>
+                    <td class="py-3 px-4"><div class="skeleton h-3.5 w-28"></div></td>
+                    <td class="py-3 px-4 text-right"><div class="skeleton h-6 w-16 rounded-lg ml-auto"></div></td>
+                </tr>
+            `).join('');
+        }
+    },
+
+    renderViewSkeleton(view) {
+        if (view === 'dashboard') this.renderDashboardSkeleton();
+        else if (view === 'preferences') this.renderPreferencesSkeleton();
+        else if (view === 'my-team') this.renderMyTeamSkeleton();
+        else if (view === 'fixtures') this.renderAllFixturesSkeleton();
+        else if (view === 'standings') this.renderStandingsSkeleton();
+        else if (view === 'teams') this.renderTeamDirectorySkeleton();
+        else if (view === 'leaderboard') this.renderLeaderboardSkeleton();
+        else if (view === 'admin') this.renderAdminSkeleton();
+    },
+
+    // -----------------------------------------------------------------------
     // System Settings & Navigation State
     // -----------------------------------------------------------------------
     async fetchPublicSettings() {
         try {
             this.settings = await this.api('/api/settings/public');
+            if (this.selectedSeasonId === null && this.settings && this.settings.current_season_id) {
+                this.selectedSeasonId = this.settings.current_season_id;
+            }
             this.renderPhaseBanner();
         } catch (err) {
             console.error('Failed to load system settings:', err);
+        }
+    },
+
+    async fetchSeasons() {
+        if (!this.token) return;
+        try {
+            this.seasons = await this.api('/api/seasons');
+            if (
+                this.selectedSeasonId === null ||
+                !this.seasons.some(s => s.id === this.selectedSeasonId)
+            ) {
+                const active = this.seasons.find(s => s.is_active) || this.seasons[0];
+                this.selectedSeasonId = active ? active.id : (this.settings ? this.settings.current_season_id : null);
+            }
+            this.renderSeasonSwitcher();
+        } catch (err) {
+            console.error('Failed to load seasons:', err);
+        }
+    },
+
+    getSelectedSeason() {
+        return this.seasons.find(s => s.id === this.selectedSeasonId) || null;
+    },
+
+    isViewingArchivedSeason() {
+        const sel = this.getSelectedSeason();
+        return Boolean(sel && !sel.is_active);
+    },
+
+    renderSeasonSwitcher() {
+        const bar = document.getElementById('season-switcher-bar');
+        const select = document.getElementById('season-switcher-select');
+        const badge = document.getElementById('season-switcher-badge');
+        const jumpBtn = document.getElementById('season-jump-current-btn');
+        if (!bar || !select) return;
+
+        const browsableViews = new Set(['fixtures', 'standings', 'teams', 'leaderboard']);
+        if (!this.user || !browsableViews.has(this.currentView) || !this.seasons.length) {
+            bar.classList.add('hidden');
+            return;
+        }
+
+        bar.classList.remove('hidden');
+        select.innerHTML = this.seasons.map(s => {
+            const tag = s.is_active ? 'Current' : 'Archived';
+            const meta = s.team_count > 0 ? ` • ${s.team_count} teams, ${s.match_count} matches` : '';
+            return `<option value="${s.id}" ${s.id === this.selectedSeasonId ? 'selected' : ''}>${this.escapeHtml(s.name)} (${tag}${meta})</option>`;
+        }).join('');
+
+        const archived = this.isViewingArchivedSeason();
+        if (archived) {
+            badge.innerHTML = '<span class="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">Archived Season &bull; Read-Only</span>';
+            jumpBtn.classList.remove('hidden');
+        } else {
+            badge.innerHTML = '<span class="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Active Season</span>';
+            jumpBtn.classList.add('hidden');
+        }
+    },
+
+    async onSeasonSwitcherChange(seasonIdStr) {
+        const parsed = parseInt(seasonIdStr, 10);
+        if (isNaN(parsed)) return;
+        this.selectedSeasonId = parsed;
+        this.selectedFixtureMw = 'all';
+        this.renderSeasonSwitcher();
+        this.renderViewSkeleton(this.currentView);
+
+        if (this.currentView === 'fixtures') await this.loadAllFixtures();
+        else if (this.currentView === 'standings') await this.loadStandings();
+        else if (this.currentView === 'teams') await this.loadTeamDirectory();
+        else if (this.currentView === 'leaderboard') await this.loadLeaderboard();
+    },
+
+    async jumpToCurrentSeason() {
+        const active = this.seasons.find(s => s.is_active);
+        if (active) {
+            await this.onSeasonSwitcherChange(String(active.id));
         }
     },
 
@@ -128,6 +541,7 @@ const app = {
         const s = this.settings;
         if (!s) return;
 
+        const seasonLabel = s.current_season_name || `Season ${s.current_season_number || 1}`;
         let phaseTitle = 'Pre-Season Preparation';
         let phaseDesc = 'Waiting for Commissioner to open the next tournament phase.';
         let badgeColor = 'bg-slate-800 text-slate-300 border-slate-700';
@@ -138,7 +552,7 @@ const app = {
             badgeColor = 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
         } else if (s.preferences_open) {
             phaseTitle = 'Phase 2: Partner Preference Ranking Open';
-            phaseDesc = 'Rank all other registered players from most preferred partner (#1) to least preferred.';
+            phaseDesc = 'Rank all other enrolled players from most preferred partner (#1) to least preferred.';
             badgeColor = 'bg-blue-500/15 text-blue-400 border-blue-500/30';
         } else if (s.team_setup_open && !s.season_live) {
             phaseTitle = 'Phase 3 & 4: Matchmaking Complete — Team Setup Open';
@@ -147,12 +561,12 @@ const app = {
         } else if (s.season_live) {
             const mpw = s.matches_per_week || 1;
             phaseTitle = `Live Season — Matchweek ${s.current_matchweek}`;
-            phaseDesc = `Round-Robin (${s.round_robin_multiplier}x • ${mpw} match${mpw > 1 ? 'es' : ''}/team/week) is live! Home team submits scores; Away team verifies before Friday midnight.`;
+            phaseDesc = `Round-Robin (${s.round_robin_multiplier}x • ${mpw} match${mpw > 1 ? 'es' : ''}/team/week) is live! Home team submits scores; Away team verifies before cutoff.`;
             badgeColor = 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
         }
 
         const sub = document.getElementById('header-phase-subtitle');
-        if (sub) sub.textContent = phaseTitle;
+        if (sub) sub.textContent = `${seasonLabel} • ${phaseTitle}`;
 
         const banner = document.getElementById('phase-banner');
         if (banner && this.user) {
@@ -163,7 +577,10 @@ const app = {
             if (s.track_assists) tracked.push('Assists');
 
             banner.innerHTML = `
-                <div class="flex items-center gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <span class="px-2.5 py-1 rounded-full text-xs font-extrabold uppercase bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                        ${this.escapeHtml(seasonLabel)}
+                    </span>
                     <span class="px-3 py-1 rounded-full text-xs font-extrabold uppercase border ${badgeColor}">
                         ${this.escapeHtml(phaseTitle)}
                     </span>
@@ -184,6 +601,8 @@ const app = {
             nav.classList.add('hidden');
             userArea.innerHTML = '';
             document.getElementById('phase-banner').classList.add('hidden');
+            const switcherBar = document.getElementById('season-switcher-bar');
+            if (switcherBar) switcherBar.classList.add('hidden');
             return;
         }
 
@@ -206,7 +625,12 @@ const app = {
         const myTeamBtn = document.getElementById('nav-my-team');
         const adminBtn = document.getElementById('nav-admin');
 
-        if (this.settings && this.settings.preferences_open && !this.user.is_admin) {
+        if (
+            this.settings &&
+            this.settings.preferences_open &&
+            !this.user.is_admin &&
+            this.user.enrolled_in_current_season
+        ) {
             prefBtn.classList.remove('hidden');
         } else {
             prefBtn.classList.add('hidden');
@@ -227,32 +651,14 @@ const app = {
         this.renderPhaseBanner();
     },
 
-    async navigate(view) {
-        if (!this.user) {
-            this.showAuthView();
-            return;
-        }
-
-        await this.fetchPublicSettings();
-        this.user = await this.api('/api/auth/me');
-        this.updateNavigationUI();
-
-        // Guard restricted tabs
-        if (view === 'preferences' && (!this.settings.preferences_open || this.user.is_admin)) {
-            this.toast('Partner Preferences phase is not open.', 'info');
-            view = 'dashboard';
-        }
-        if (view === 'my-team' && !this.user.team_id) {
-            this.toast('You have not been paired into a team yet.', 'info');
-            view = 'dashboard';
-        }
-        if (view === 'admin' && !this.user.is_admin) {
-            this.toast('Admin access required.', 'error');
-            view = 'dashboard';
-        }
-
+    _activateViewSection(view) {
         this.currentView = view;
+        this.renderSeasonSwitcher();
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
         document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
 
         const activeSection = document.getElementById(`view-${view}`);
@@ -268,16 +674,72 @@ const app = {
                 btn.classList.add('text-slate-300', 'hover:bg-slate-800');
             }
         });
+    },
+
+    async navigate(view) {
+        if (!this.user) {
+            this.showAuthView();
+            return;
+        }
+
+        const reqId = ++this.navRequestId;
+
+        // Immediately switch section and display tailored skeleton for snappy UX
+        this._activateViewSection(view);
+        this.renderViewSkeleton(view);
+
+        try {
+            const [, me] = await Promise.all([
+                this.fetchPublicSettings(),
+                this.api('/api/auth/me'),
+                this.fetchSeasons(),
+            ]);
+            if (reqId !== this.navRequestId) return;
+            this.user = me;
+            this.updateNavigationUI();
+        } catch (err) {
+            if (reqId !== this.navRequestId) return;
+            this.toast(err.message || 'Session expired.', 'error');
+            this.logout(false);
+            return;
+        }
+
+        // Guard restricted tabs
+        let resolvedView = view;
+        if (
+            resolvedView === 'preferences' &&
+            (!this.settings.preferences_open || this.user.is_admin || !this.user.enrolled_in_current_season)
+        ) {
+            this.toast('Partner Preferences phase is not open for your account.', 'info');
+            resolvedView = 'dashboard';
+        }
+        if (resolvedView === 'my-team' && !this.user.team_id) {
+            this.toast('You have not been paired into a team yet.', 'info');
+            resolvedView = 'dashboard';
+        }
+        if (resolvedView === 'admin' && !this.user.is_admin) {
+            this.toast('Admin access required.', 'error');
+            resolvedView = 'dashboard';
+        }
+
+        if (resolvedView !== view) {
+            this._activateViewSection(resolvedView);
+            this.renderViewSkeleton(resolvedView);
+        } else {
+            this.renderSeasonSwitcher();
+        }
+
+        if (reqId !== this.navRequestId) return;
 
         // Trigger view loader
-        if (view === 'dashboard') await this.loadDashboard();
-        else if (view === 'preferences') await this.loadPreferences();
-        else if (view === 'my-team') await this.loadMyTeam();
-        else if (view === 'fixtures') await this.loadAllFixtures();
-        else if (view === 'standings') await this.loadStandings();
-        else if (view === 'teams') await this.loadTeamDirectory();
-        else if (view === 'leaderboard') await this.loadLeaderboard();
-        else if (view === 'admin') await this.loadAdminDashboard();
+        if (resolvedView === 'dashboard') await this.loadDashboard();
+        else if (resolvedView === 'preferences') await this.loadPreferences();
+        else if (resolvedView === 'my-team') await this.loadMyTeam();
+        else if (resolvedView === 'fixtures') await this.loadAllFixtures();
+        else if (resolvedView === 'standings') await this.loadStandings();
+        else if (resolvedView === 'teams') await this.loadTeamDirectory();
+        else if (resolvedView === 'leaderboard') await this.loadLeaderboard();
+        else if (resolvedView === 'admin') await this.loadAdminDashboard();
     },
 
     async refreshCurrentView(btnEl = null) {
@@ -303,13 +765,185 @@ const app = {
     },
 
     // -----------------------------------------------------------------------
-    // 1. Authentication View
+    // 1. Authentication & Password Recovery Views
     // -----------------------------------------------------------------------
-    showAuthView() {
+    validatePasswordPolicy(password) {
+        if (!password || password.length < 8) {
+            return 'Password must be at least 8 characters long.';
+        }
+        if (new TextEncoder().encode(password).length > 72) {
+            return 'Password must not exceed 72 bytes.';
+        }
+        if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+            return 'Password must include at least one letter and one number.';
+        }
+        return null;
+    },
+
+    showAuthView(showResetSuccess = false) {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
         document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
         document.getElementById('view-auth').classList.remove('hidden');
+
+        const banner = document.getElementById('login-reset-success-banner');
+        if (banner) {
+            if (showResetSuccess) {
+                banner.classList.remove('hidden');
+            } else {
+                banner.classList.add('hidden');
+            }
+        }
+
         this.updateNavigationUI();
         this.switchAuthTab('login');
+    },
+
+    goToLogin(showResetSuccess = false) {
+        if (window.location.pathname !== '/') {
+            window.history.pushState({}, '', '/');
+        }
+        this.showAuthView(showResetSuccess);
+    },
+
+    openForgotPasswordPage() {
+        this.showForgotPasswordView(true);
+    },
+
+    showForgotPasswordView(pushHistory = true) {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
+        if (pushHistory && window.location.pathname !== '/forgot-password') {
+            window.history.pushState({}, '', '/forgot-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+    },
+
+    async showResetPasswordView(pushHistory = true) {
+        const bootEl = document.getElementById('view-boot-skeleton');
+        if (bootEl) bootEl.classList.add('hidden');
+        const params = new URLSearchParams(window.location.search);
+        const token = (params.get('token') || '').trim();
+        this.resetToken = token;
+
+        if (!token) {
+            this.showForgotPasswordView(false);
+            return;
+        }
+
+        if (pushHistory && window.location.pathname !== '/reset-password') {
+            window.history.pushState({}, '', '/reset-password');
+        }
+        document.querySelectorAll('.spa-view').forEach(el => el.classList.add('hidden'));
+        document.getElementById('view-auth').classList.add('hidden');
+        document.getElementById('view-forgot-password').classList.add('hidden');
+        document.getElementById('view-reset-password').classList.remove('hidden');
+        document.getElementById('main-nav').classList.add('hidden');
+        document.getElementById('phase-banner').classList.add('hidden');
+
+        const loadingBox = document.getElementById('reset-loading-box');
+        const invalidBox = document.getElementById('reset-invalid-box');
+        const invalidMsg = document.getElementById('reset-invalid-message');
+        const form = document.getElementById('form-reset-password');
+        const formErr = document.getElementById('reset-form-error');
+
+        loadingBox.classList.remove('hidden');
+        invalidBox.classList.add('hidden');
+        form.classList.add('hidden');
+        formErr.classList.add('hidden');
+        form.reset();
+        this.togglePasswordVisibility('reset-new-password', document.getElementById('toggle-reset-new-password'), true);
+        this.togglePasswordVisibility('reset-confirm-password', document.getElementById('toggle-reset-confirm-password'), true);
+
+        try {
+            await this.api(`/api/auth/reset-password/validate?token=${encodeURIComponent(token)}`);
+            loadingBox.classList.add('hidden');
+            form.classList.remove('hidden');
+        } catch (err) {
+            loadingBox.classList.add('hidden');
+            invalidMsg.textContent = err.message || 'This password reset link is invalid, expired, or has already been used.';
+            invalidBox.classList.remove('hidden');
+        }
+    },
+
+    togglePasswordVisibility(inputId, btnEl, forceHide = false) {
+        const input = document.getElementById(inputId);
+        if (!input || !btnEl) return;
+
+        const show = forceHide ? false : input.type === 'password';
+        input.type = show ? 'text' : 'password';
+
+        const openIcon = btnEl.querySelector('[data-eye-open]');
+        const closedIcon = btnEl.querySelector('[data-eye-closed]');
+        if (openIcon) openIcon.classList.toggle('hidden', show);
+        if (closedIcon) closedIcon.classList.toggle('hidden', !show);
+
+        const label = show ? 'Hide password' : 'Show password';
+        btnEl.setAttribute('aria-label', label);
+        btnEl.setAttribute('aria-pressed', show ? 'true' : 'false');
+        btnEl.setAttribute('title', label);
+    },
+
+    async handleResetPassword(e) {
+        e.preventDefault();
+        const newPassword = document.getElementById('reset-new-password').value;
+        const confirmPassword = document.getElementById('reset-confirm-password').value;
+        const errorEl = document.getElementById('reset-form-error');
+        const submitBtn = document.getElementById('reset-submit-btn');
+
+        errorEl.classList.add('hidden');
+
+        const policyError = this.validatePasswordPolicy(newPassword);
+        if (policyError) {
+            errorEl.textContent = policyError;
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        if (newPassword !== confirmPassword) {
+            errorEl.textContent = 'New password and confirm password do not match.';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+
+        const origText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-60', 'cursor-wait');
+        submitBtn.textContent = 'Updating Password...';
+
+        try {
+            const res = await this.api('/api/auth/reset-password', {
+                method: 'POST',
+                body: JSON.stringify({
+                    token: this.resetToken,
+                    new_password: newPassword,
+                    confirm_password: confirmPassword,
+                }),
+            });
+            // Clear any existing session so the user signs in fresh with the new password
+            this.token = null;
+            this.user = null;
+            this.resetToken = null;
+            localStorage.removeItem('ef_jwt_token');
+
+            this.toast(res.detail || 'Password reset successful!', 'success');
+            this.goToLogin(true);
+        } catch (err) {
+            errorEl.textContent = err.message || 'Unable to reset password.';
+            errorEl.classList.remove('hidden');
+            this.toast(err.message, 'error');
+        } finally {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-wait');
+            submitBtn.textContent = origText;
+        }
     },
 
     switchAuthTab(mode) {
@@ -378,7 +1012,7 @@ const app = {
             this.token = res.access_token;
             localStorage.setItem('ef_jwt_token', this.token);
             this.user = res.user;
-            this.toast('Account registered! Welcome to the 2v2 eFootball League.', 'success');
+            this.toast('Account registered! Welcome to the league.', 'success');
             this.updateNavigationUI();
             this.navigate('dashboard');
         } catch (err) {
@@ -389,6 +1023,8 @@ const app = {
     logout(notify = true) {
         this.token = null;
         this.user = null;
+        this.seasons = [];
+        this.selectedSeasonId = null;
         localStorage.removeItem('ef_jwt_token');
         if (notify) this.toast('Signed out.', 'info');
         this.showAuthView();
@@ -412,21 +1048,27 @@ const app = {
             </div>
             <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
                 <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Assigned 2v2 Team</p>
-                <p class="text-lg font-extrabold text-white mt-1">${this.user.team_name ? this.escapeHtml(this.user.team_name) : 'Not Paired Yet'}</p>
+                <p class="text-lg font-extrabold text-white mt-1">${this.user.team_name ? this.escapeHtml(this.user.team_name) : (!this.user.is_admin && !this.user.enrolled_in_current_season ? 'Not Playing This Season' : 'Not Paired Yet')}</p>
                 <p class="text-xs text-slate-400 mt-0.5">
-                    ${this.user.team_id ? `<button onclick="app.navigate('my-team')" class="text-emerald-400 hover:underline font-semibold">Manage My Team &rarr;</button>` : 'Waiting for Admin matchmaking'}
+                    ${this.user.team_id
+                        ? `<button onclick="app.navigate('my-team')" class="text-emerald-400 hover:underline font-semibold">Manage My Team &rarr;</button>`
+                        : (!this.user.is_admin && !this.user.enrolled_in_current_season
+                            ? 'Excluded from current season roster (you can still browse standings & archives)'
+                            : 'Waiting for Admin matchmaking')}
                 </p>
             </div>
             <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-                <p class="text-xs font-bold uppercase tracking-wider text-slate-400">Active Matchweek</p>
+                <p class="text-xs font-bold uppercase tracking-wider text-slate-400">${this.escapeHtml((this.settings && this.settings.current_season_name) || 'Season 1')} &bull; Active Matchweek</p>
                 <p class="text-lg font-extrabold text-white mt-1">Matchweek ${this.settings ? this.settings.current_matchweek : 1}</p>
                 <p class="text-xs text-slate-400 mt-0.5">
-                    ${this.settings && this.settings.preferences_open && !this.user.is_admin
+                    ${this.settings && this.settings.preferences_open && !this.user.is_admin && this.user.enrolled_in_current_season
                         ? `<button onclick="app.navigate('preferences')" class="text-blue-400 hover:underline font-semibold">Submit Partner Preferences &rarr;</button>`
                         : `${this.settings ? (this.settings.matches_per_week || 1) : 1} match${this.settings && (this.settings.matches_per_week || 1) > 1 ? 'es' : ''}/team/week • ${this.formatWeekCutoffLabel()}`}
                 </p>
             </div>
         `;
+
+        listEl.innerHTML = this.skeletonMatchCardHtml() + this.skeletonMatchCardHtml();
 
         try {
             const myMatches = await this.api('/api/matches/my-current');
@@ -451,13 +1093,19 @@ const app = {
         const isAway = this.user && this.user.team_id === m.away_team_id;
         const hasScore = m.home_score !== null && m.away_score !== null;
 
+        const dlMs = m.deadline ? new Date(m.deadline).getTime() : null;
+        const bufferEndMs = dlMs !== null ? dlMs + (3 * 24 * 60 * 60 * 1000) : null;
+        const nowMs = Date.now();
+        const inEditWindow = bufferEndMs === null || nowMs <= bufferEndMs;
+        const inBufferPhase = dlMs !== null && nowMs > dlMs && inEditWindow;
+
         let actionHtml = '';
         if (showActionButtons && this.user) {
-            if (isHome && (m.status === 'pending' || m.status === 'submitted')) {
+            if (isHome && inEditWindow && ['pending', 'submitted', 'accepted', 'disputed'].includes(m.status)) {
                 actionHtml = `
                     <button onclick='app.openScoreModal(${JSON.stringify(m)}, "home_submit")'
                         class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-emerald-500/20">
-                        ${m.status === 'submitted' ? 'Update Submitted Score' : 'Submit Score & Stats'}
+                        ${m.status === 'pending' ? 'Submit Score & Stats' : 'Update / Edit Score'}
                     </button>
                 `;
             } else if (isAway && m.status === 'submitted') {
@@ -485,6 +1133,7 @@ const app = {
                     </div>
                     <div class="text-xs text-slate-400">
                         Deadline: <span class="text-slate-300 font-medium">${this.formatDate(m.deadline)}</span>
+                        ${inBufferPhase ? `<span class="ml-1.5 text-[11px] text-amber-300 font-semibold">(Buffer until ${this.formatDate(new Date(bufferEndMs).toISOString())})</span>` : ''}
                     </div>
                 </div>
 
@@ -531,6 +1180,7 @@ const app = {
     // -----------------------------------------------------------------------
     async loadPreferences() {
         const container = document.getElementById('preferences-list');
+        this.renderPreferencesSkeleton();
         try {
             this.preferencesList = await this.api('/api/preferences');
             this.renderPreferencesList();
@@ -643,6 +1293,7 @@ const app = {
     // -----------------------------------------------------------------------
     async loadMyTeam() {
         const container = document.getElementById('my-team-container');
+        this.renderMyTeamSkeleton();
         try {
             const team = await this.api('/api/teams/my-team');
             const editable = (this.settings && this.settings.team_setup_open) || this.user.is_admin;
@@ -740,38 +1391,45 @@ const app = {
     async loadAllFixtures() {
         const container = document.getElementById('all-fixtures-container');
         const filterEl = document.getElementById('fixtures-mw-filter');
+        const seasonQuery = this.selectedSeasonId ? `?season_id=${this.selectedSeasonId}` : '';
+        this.renderAllFixturesSkeleton();
 
         try {
-            this.allMatchesCache = await this.api('/api/matches');
+            this.allMatchesCache = await this.api(`/api/matches${seasonQuery}`);
             if (!this.allMatchesCache.length) {
                 filterEl.innerHTML = '';
                 container.innerHTML = `
                     <div class="rounded-xl border border-slate-800 bg-slate-950/60 p-8 text-center text-sm text-slate-400">
-                        Season fixtures have not been generated yet.
+                        No fixtures found for this season yet.
                     </div>
                 `;
                 return;
             }
 
-            const matchweeks = [...new Set(this.allMatchesCache.map(m => m.matchweek))].sort((a, b) => a - b);
-            filterEl.innerHTML = [
-                `<button onclick="app.setFixtureMwFilter('all')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${this.selectedFixtureMw === 'all' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">All Weeks</button>`,
-                ...matchweeks.map(mw => `
-                    <button onclick="app.setFixtureMwFilter(${mw})" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${this.selectedFixtureMw === mw ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">
-                        MW ${mw}
-                    </button>
-                `),
-            ].join('');
-
+            this.renderFixtureMwFilterPills();
             this.renderAllFixturesList();
         } catch (err) {
             container.innerHTML = `<p class="text-xs text-rose-400">${this.escapeHtml(err.message)}</p>`;
         }
     },
 
+    renderFixtureMwFilterPills() {
+        const filterEl = document.getElementById('fixtures-mw-filter');
+        const matchweeks = [...new Set(this.allMatchesCache.map(m => m.matchweek))].sort((a, b) => a - b);
+        filterEl.innerHTML = [
+            `<button onclick="app.setFixtureMwFilter('all')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${this.selectedFixtureMw === 'all' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">All Weeks</button>`,
+            ...matchweeks.map(mw => `
+                <button onclick="app.setFixtureMwFilter(${mw})" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${this.selectedFixtureMw === mw ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}">
+                    MW ${mw}
+                </button>
+            `),
+        ].join('');
+    },
+
     setFixtureMwFilter(mw) {
         this.selectedFixtureMw = mw;
-        this.loadAllFixtures();
+        this.renderFixtureMwFilterPills();
+        this.renderAllFixturesList();
     },
 
     renderAllFixturesList() {
@@ -786,6 +1444,7 @@ const app = {
             grouped[m.matchweek].push(m);
         });
 
+        const isActiveSeason = !this.isViewingArchivedSeason();
         container.innerHTML = Object.keys(grouped)
             .sort((a, b) => Number(a) - Number(b))
             .map(mw => `
@@ -793,7 +1452,7 @@ const app = {
                     <div class="flex items-center justify-between border-b border-slate-800 pb-2">
                         <h3 class="text-base font-extrabold text-emerald-400 uppercase tracking-wider">
                             Matchweek ${mw}
-                            ${this.settings && Number(mw) === this.settings.current_matchweek ? '<span class="ml-2 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">Current Week</span>' : ''}
+                            ${isActiveSeason && this.settings && Number(mw) === this.settings.current_matchweek ? '<span class="ml-2 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">Current Week</span>' : ''}
                         </h3>
                         <span class="text-xs text-slate-400">Cutoff (${this.formatWeekCutoffLabel()}): ${this.formatDate(grouped[mw][0].deadline)}</span>
                     </div>
@@ -809,17 +1468,20 @@ const app = {
     // -----------------------------------------------------------------------
     async loadStandings() {
         const tbody = document.getElementById('standings-tbody');
+        const seasonQuery = this.selectedSeasonId ? `?season_id=${this.selectedSeasonId}` : '';
+        const isActiveSeason = !this.isViewingArchivedSeason();
+        this.renderStandingsSkeleton();
         try {
-            const rows = await this.api('/api/standings');
+            const rows = await this.api(`/api/standings${seasonQuery}`);
             if (!rows.length) {
                 tbody.innerHTML = `
-                    <tr><td colspan="10" class="py-8 text-center text-slate-400">No teams formed yet.</td></tr>
+                    <tr><td colspan="10" class="py-8 text-center text-slate-400">No teams formed for this season yet.</td></tr>
                 `;
                 return;
             }
 
             tbody.innerHTML = rows.map(r => {
-                const isMyTeam = this.user && this.user.team_id === r.team_id;
+                const isMyTeam = isActiveSeason && this.user && this.user.team_id === r.team_id;
                 const posBadge = r.position === 1
                     ? 'bg-amber-400 text-slate-950 font-black'
                     : r.position <= 3
@@ -862,12 +1524,14 @@ const app = {
     // -----------------------------------------------------------------------
     async loadTeamDirectory() {
         const grid = document.getElementById('team-directory-grid');
+        const seasonQuery = this.selectedSeasonId ? `?season_id=${this.selectedSeasonId}` : '';
+        this.renderTeamDirectorySkeleton();
         try {
-            const teams = await this.api('/api/teams');
+            const teams = await this.api(`/api/teams${seasonQuery}`);
             if (!teams.length) {
                 grid.innerHTML = `
                     <div class="col-span-full rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center text-sm text-slate-400">
-                        No teams have been paired yet. Waiting for the Admin to run matchmaking.
+                        No teams have been paired for this season yet.
                     </div>
                 `;
                 return;
@@ -904,26 +1568,15 @@ const app = {
     // 8. Player Stats (MVP Leaderboard) View
     // -----------------------------------------------------------------------
     async loadLeaderboard() {
-        const thead = document.getElementById('leaderboard-thead');
         const tbody = document.getElementById('leaderboard-tbody');
         const s = this.settings || { track_points: true, track_goals: true, track_assists: true };
+        this.renderLeaderboardSkeleton();
 
-        thead.innerHTML = `
-            <tr class="border-b border-slate-800 bg-slate-950/60 text-xs font-bold uppercase tracking-wider text-slate-400">
-                <th class="py-3.5 px-4 w-16 text-center">Rank</th>
-                <th class="py-3.5 px-4">Player</th>
-                <th class="py-3.5 px-4">2v2 Team</th>
-                <th class="py-3.5 px-3 text-center">Matches</th>
-                ${s.track_points ? '<th class="py-3.5 px-4 text-center text-emerald-400">Total Points</th><th class="py-3.5 px-3 text-center">Avg Pts</th>' : ''}
-                ${s.track_goals ? '<th class="py-3.5 px-3 text-center">Goals</th>' : ''}
-                ${s.track_assists ? '<th class="py-3.5 px-3 text-center">Assists</th>' : ''}
-            </tr>
-        `;
-
+        const seasonQuery = this.selectedSeasonId ? `?season_id=${this.selectedSeasonId}` : '';
         try {
-            const rows = await this.api('/api/stats/leaderboard');
+            const rows = await this.api(`/api/stats/leaderboard${seasonQuery}`);
             if (!rows.length) {
-                tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-slate-400">No players registered yet.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-slate-400">No players found for this season yet.</td></tr>`;
                 return;
             }
 
@@ -1192,21 +1845,106 @@ const app = {
     // -----------------------------------------------------------------------
     async loadAdminDashboard() {
         try {
-            const [settings, users, disputes, allMatches] = await Promise.all([
+            const [settings, users, disputes, allMatches, seasons] = await Promise.all([
                 this.api('/api/admin/settings'),
                 this.api('/api/admin/users'),
                 this.api('/api/admin/disputes'),
                 this.api('/api/matches'),
+                this.api('/api/seasons'),
             ]);
             this.settings = settings;
+            this.seasons = seasons;
             this.allMatchesCache = allMatches;
             this.updateNavigationUI();
 
+            this.renderAdminSeasonCard(settings, seasons);
             this.renderAdminToggles(settings);
             this.renderAdminEngineControls(settings, users);
             this.renderAdminDisputes(disputes);
             this.renderAdminMatchesFilterAndTable();
             this.renderAdminUsersTable(users);
+        } catch (err) {
+            this.toast(err.message, 'error');
+        }
+    },
+
+    renderAdminSeasonCard(s, seasons) {
+        const container = document.getElementById('admin-season-card');
+        if (!container) return;
+        const activeSeason = (seasons || []).find(item => item.is_active) || {
+            name: s.current_season_name || 'Season 1',
+            season_number: s.current_season_number || 1,
+            started_at: null,
+            team_count: 0,
+            match_count: 0,
+        };
+        const archivedSeasons = (seasons || []).filter(item => !item.is_active);
+
+        container.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-4">
+                <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Active Season:</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            ${this.escapeHtml(activeSeason.name)} (#${activeSeason.season_number})
+                        </span>
+                        <span class="text-xs text-slate-400">
+                            ${activeSeason.team_count} teams &bull; ${activeSeason.match_count} fixtures
+                        </span>
+                    </div>
+                    <p class="text-xs text-slate-400">
+                        ${archivedSeasons.length
+                            ? `${archivedSeasons.length} archived season(s) preserved (${archivedSeasons.map(a => this.escapeHtml(a.name)).join(', ')}).`
+                            : 'No archived seasons yet. Starting a new season safely archives all current data.'}
+                    </p>
+                </div>
+                <button onclick="app.openNewSeasonModal()"
+                    class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shadow-lg shadow-emerald-500/20 whitespace-nowrap">
+                    + Start New Season
+                </button>
+            </div>
+        `;
+    },
+
+    openNewSeasonModal() {
+        const s = this.settings || { current_season_name: 'Season 1', current_season_number: 1 };
+        const nextNum = (s.current_season_number || 1) + 1;
+        const archiveLabel = document.getElementById('modal-archive-season-name');
+        if (archiveLabel) archiveLabel.textContent = s.current_season_name || `Season ${s.current_season_number || 1}`;
+        const nameInput = document.getElementById('new-season-name-input');
+        if (nameInput) {
+            nameInput.value = '';
+            nameInput.placeholder = `Season ${nextNum}`;
+        }
+        const autoEnroll = document.getElementById('new-season-auto-enroll');
+        if (autoEnroll) autoEnroll.checked = true;
+        document.getElementById('modal-new-season').classList.remove('hidden');
+    },
+
+    closeNewSeasonModal() {
+        document.getElementById('modal-new-season').classList.add('hidden');
+    },
+
+    async handleStartNewSeason(e) {
+        e.preventDefault();
+        const nameVal = (document.getElementById('new-season-name-input').value || '').trim();
+        const autoEnroll = document.getElementById('new-season-auto-enroll').checked;
+
+        try {
+            const res = await this.api('/api/admin/seasons/start', {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: nameVal || null,
+                    auto_enroll_existing_players: autoEnroll,
+                }),
+            });
+            this.closeNewSeasonModal();
+            if (res.season && res.season.id) {
+                this.selectedSeasonId = res.season.id;
+            }
+            this.selectedFixtureMw = 'all';
+            this.toast(res.detail, 'success');
+            await this.loadAdminDashboard();
         } catch (err) {
             this.toast(err.message, 'error');
         }
@@ -1252,7 +1990,7 @@ const app = {
     },
 
     renderAdminEngineControls(s, users) {
-        const nonAdminPlayers = users.filter(u => !u.is_admin);
+        const enrolledPlayers = users.filter(u => !u.is_admin && u.enrolled_in_current_season);
         const container = document.getElementById('admin-engine-controls');
 
         container.innerHTML = `
@@ -1260,7 +1998,7 @@ const app = {
             <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3">
                 <div class="flex items-center justify-between">
                     <span class="text-xs font-bold uppercase text-emerald-400">Step A: 2v2 Matchmaking Algorithm</span>
-                    <span class="text-xs text-slate-400">${nonAdminPlayers.length} Eligible Players (${nonAdminPlayers.length % 2 === 0 ? 'Even ✓' : 'Odd ⚠️'})</span>
+                    <span class="text-xs text-slate-400">${enrolledPlayers.length} Enrolled Players (${enrolledPlayers.length % 2 === 0 ? 'Even ✓' : 'Odd ⚠️'})</span>
                 </div>
                 <p class="text-xs text-slate-400">
                     Runs Irving's Stable Roommate / Blossom Minimum-Weight Matching to pair players based on mutual highest ranks.
@@ -1526,31 +2264,100 @@ const app = {
     },
 
     renderAdminUsersTable(users) {
-        const nonAdminCount = users.filter(u => !u.is_admin).length;
-        document.getElementById('admin-user-count').textContent = `${nonAdminCount} Registered Players • ${users.length} Total Accounts`;
+        const nonAdminPlayers = users.filter(u => !u.is_admin);
+        const enrolledCount = nonAdminPlayers.filter(u => u.enrolled_in_current_season).length;
+        const seasonName = (this.settings && this.settings.current_season_name) || 'Current Season';
+        document.getElementById('admin-user-count').textContent =
+            `${enrolledCount}/${nonAdminPlayers.length} Enrolled in ${seasonName} • ${users.length} Total Accounts`;
 
         const tbody = document.getElementById('admin-users-tbody');
-        tbody.innerHTML = users.map(u => `
-            <tr class="hover:bg-slate-800/40">
-                <td class="py-3 px-4 font-mono-num text-xs text-slate-400">#${u.id}</td>
-                <td class="py-3 px-4 font-bold text-white">${this.escapeHtml(u.name)}</td>
-                <td class="py-3 px-4 font-mono-num text-emerald-400">@${this.escapeHtml(u.efootball_username)}</td>
-                <td class="py-3 px-4">
-                    ${u.is_admin
-                        ? '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs font-bold">Admin</span>'
-                        : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">Player</span>'}
-                </td>
-                <td class="py-3 px-4 text-xs text-slate-300">${this.escapeHtml(u.team_name || '—')}</td>
-                <td class="py-3 px-4 text-right">
-                    ${!u.is_admin ? `
+        tbody.innerHTML = users.map(u => {
+            const rosterCell = u.is_admin
+                ? '<span class="text-xs text-slate-500">N/A</span>'
+                : `<button onclick="app.adminToggleSeasonEnrollment(${u.id}, ${!u.enrolled_in_current_season})"
+                    class="px-2.5 py-1 rounded-lg text-xs font-bold transition ${u.enrolled_in_current_season
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700'}">
+                    ${u.enrolled_in_current_season ? 'Playing ✓' : 'Excluded'}
+                   </button>`;
+
+            let actionCell = '<span class="text-xs text-slate-600">Protected</span>';
+            if (!u.is_admin) {
+                const recoveryBtn = `
+                    <button onclick="app.adminGenerateRecoveryLink(${u.id}, '${this.escapeHtml(u.efootball_username)}')"
+                        class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition">
+                        Recovery Link
+                    </button>`;
+                const deleteOrHistory = u.has_past_season_history
+                    ? '<span title="Player has past season history; exclude from current season instead." class="text-xs text-slate-500 cursor-help">Archived History</span>'
+                    : `
                         <button onclick="app.adminDeleteUser(${u.id}, '${this.escapeHtml(u.name)}')"
-                            class="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
+                            class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 text-xs font-semibold transition">
                             Delete
+                        </button>`;
+                actionCell = `<div class="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">${recoveryBtn}${deleteOrHistory}</div>`;
+            }
+
+            return `
+                <tr class="hover:bg-slate-800/40 ${!u.is_admin && !u.enrolled_in_current_season ? 'opacity-60' : ''}">
+                    <td class="py-3 px-4 font-mono-num text-xs text-slate-400">#${u.id}</td>
+                    <td class="py-3 px-4 font-bold text-white">${this.escapeHtml(u.name)}</td>
+                    <td class="py-3 px-4 font-mono-num text-emerald-400">@${this.escapeHtml(u.efootball_username)}</td>
+                    <td class="py-3 px-4">
+                        ${u.is_admin
+                            ? '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-xs font-bold">Admin</span>'
+                            : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-xs">Player</span>'}
+                    </td>
+                    <td class="py-3 px-4">${rosterCell}</td>
+                    <td class="py-3 px-4 text-xs text-slate-300">${this.escapeHtml(u.team_name || '—')}</td>
+                    <td class="py-3 px-4 text-right">${actionCell}</td>
+                </tr>
+            `;
+        }).join('');
+    },
+
+    async adminToggleSeasonEnrollment(userId, enrolled) {
+        try {
+            const updated = await this.api(`/api/admin/seasons/current/players/${userId}`, {
+                method: 'PUT',
+                body: JSON.stringify({ enrolled }),
+            });
+            this.toast(
+                `${updated.name} ${enrolled ? 'included in' : 'excluded from'} ${(this.settings && this.settings.current_season_name) || 'the current season'}.`,
+                'info'
+            );
+            await this.loadAdminDashboard();
+        } catch (err) {
+            this.toast(err.message, 'error');
+        }
+    },
+
+    async adminGenerateRecoveryLink(userId, username) {
+        try {
+            const res = await this.api(`/api/admin/users/${userId}/recovery-link`, { method: 'POST' });
+            const banner = document.getElementById('admin-recovery-link-banner');
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <p class="text-xs font-bold text-emerald-300">${this.escapeHtml(res.detail)}</p>
+                        <button onclick="document.getElementById('admin-recovery-link-banner').classList.add('hidden')"
+                            class="text-xs text-slate-400 hover:text-white">&times; Dismiss</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input id="admin-recovery-url-input" type="text" readonly value="${this.escapeHtml(res.recovery_url)}"
+                            class="flex-1 min-w-[220px] rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs font-mono-num text-emerald-300" />
+                        <button onclick="navigator.clipboard?.writeText(document.getElementById('admin-recovery-url-input').value); app.toast('Recovery link copied to clipboard.', 'info')"
+                            class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition">
+                            Copy Link
                         </button>
-                    ` : '<span class="text-xs text-slate-600">Protected</span>'}
-                </td>
-            </tr>
-        `).join('');
+                    </div>
+                `;
+            }
+            this.toast(`One-time recovery link ready for @${username}.`, 'success');
+        } catch (err) {
+            this.toast(err.message, 'error');
+        }
     },
 
     async adminDeleteUser(userId, name) {

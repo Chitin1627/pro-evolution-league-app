@@ -48,6 +48,7 @@ def serialize_match(
 
     return MatchOut(
         id=match.id,
+        season_id=match.season_id,
         matchweek=match.matchweek,
         home_team_id=match.home_team_id,
         home_team_name=home_team.name,

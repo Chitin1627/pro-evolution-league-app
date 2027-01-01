@@ -20,7 +20,25 @@ Follow these steps in order from start to finish of a season:
    - Resolve any flagged disputes in **Section 3**.
    - After the weekly cutoff passes, unplayed matches are automatically converted to `0-0` **Auto-Drawn** and **Active Matchweek** advances automatically (or you can run **Check Expired Deadlines** / **Force 0-0 Unplayed** and **Set MW** manually).
 
+8. **Starting a New Season (When a Season Finishes):**
+   - Click **+ Start New Season** in the **Season Lifecycle Management** card at the top of the Admin panel.
+   - Optionally enter a custom name (or leave blank for `Season N+1`), confirm, and the current season is **archived in full** (teams, fixtures, standings, and MVP stats are preserved and browsable via the **Season Switcher**).
+   - Existing players are automatically enrolled in the new season (you can exclude anyone sitting out in **Section 5** before running matchmaking).
+   - Phases reset cleanly to **Phase 1 — Registration Open** at Matchweek 1.
+
 > **Tip:** Use the **↻ Refresh Admin Panel** button at the top right of the Admin page at any time to pull fresh disputes, scores, and user registrations without reloading the browser.
+
+---
+
+## Season Management & Archiving
+
+At the top of the Admin Control Center, the **Active Season** card shows the current season name, number of teams/fixtures, and how many past seasons are archived.
+
+- **+ Start New Season:**
+  - Marks the current season as **Archived (Read-Only)** — all past teams, preferences, fixtures, standings, and individual player stats remain safely stored in the database with their `season_id`.
+  - Creates a new active season (`Season N+1` or your custom name), resets phases to `Registration = ON`, `Preferences = OFF`, `Team Setup = OFF`, `Live Season = OFF`, `Active Matchweek = 1`, and unpins the previous season's Telegram scoreboard.
+  - Auto-enrolls all existing non-admin players into the new season by default (configurable via checkbox).
+- **Viewing Past Seasons:** Every player and Admin can use the **Viewing Season** dropdown on **All Fixtures**, **Standings**, **Team Directory**, and **Player Stats (MVP)** to browse any archived season read-only.
 
 ---
 
@@ -140,12 +158,14 @@ Clicking **ON / OFF** next to any toggle takes effect immediately across the ent
 
 ---
 
-## Section 5: Registered Players & User Management
+## Section 5: Registered Players & Season Roster
 
-- **What it does:** Lists every registered account (Admins and Players), their eFootball username, role, and assigned team.
-- **Delete button:** Permanently deletes a player account. (Admin accounts are protected and cannot be deleted.)
-- **When to use:** **Before running matchmaking** (during Phase 1 or Phase 2) to remove duplicate sign-ups, test accounts, or players who dropped out before teams are formed.
-- **Important Warning:** **Do not delete a player who is already assigned to a team during a live season.** Deleting a paired player will cascade-delete their team and all of that team's matches from the database.
+- **What it does:** Lists every registered account (Admins and Players), their eFootball username, role, **Season Roster** enrollment status for the active season, and assigned team.
+- **Season Roster toggle (`Playing ✓` / `Excluded`):**
+  - Lets you include or exclude any existing player from the **current season** without deleting their account or losing their past season history.
+  - Excluded players are omitted from Partner Preferences and Matchmaking for the active season, while still being able to log in and browse standings/archives.
+  - Once a player is already paired on a team in the active season, they cannot be excluded unless teams are re-generated.
+- **Delete button:** Permanently deletes a player account **only if they have no past season history** (e.g., duplicate sign-ups during Phase 1). Accounts with archived history from earlier seasons are protected from accidental deletion — use the **Season Roster** toggle to exclude them instead.
 
 ---
 

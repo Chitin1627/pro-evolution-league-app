@@ -440,14 +440,23 @@ class BotDatabase:
             "track_points": _bool("track_points", True),
             "track_goals": _bool("track_goals", True),
             "track_assists": _bool("track_assists", True),
+            "current_season_id": _int("current_season_id", 1),
         }
 
-    async def get_teams(self) -> List[Dict[str, Any]]:
+    async def _resolve_season_id(self, season_id: Optional[int] = None) -> int:
+        if season_id is not None:
+            return int(season_id)
+        cfg = await self.get_settings()
+        return int(cfg.get("current_season_id", 1))
+
+    async def get_teams(self, season_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        sid = await self._resolve_season_id(season_id)
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 """
                 SELECT
                     t.id,
+                    t.season_id,
                     t.name,
                     t.leader_id,
                     ul.name AS leader_name,
@@ -457,26 +466,29 @@ class BotDatabase:
                 JOIN public.users u1 ON u1.id = t.player1_id
                 JOIN public.users u2 ON u2.id = t.player2_id
                 LEFT JOIN public.users ul ON ul.id = t.leader_id
+                WHERE t.season_id = %s
                 ORDER BY t.id ASC
-                """
+                """,
+                (sid,),
             )
             rows = await cur.fetchall()
 
         return [
             {
                 "id": int(r[0]),
-                "name": str(r[1]),
-                "leader_id": int(r[2]) if r[2] is not None else None,
-                "leader_name": str(r[3]) if r[3] is not None else None,
+                "season_id": int(r[1]),
+                "name": str(r[2]),
+                "leader_id": int(r[3]) if r[3] is not None else None,
+                "leader_name": str(r[4]) if r[4] is not None else None,
                 "player1": {
-                    "id": int(r[4]),
-                    "name": str(r[5]),
-                    "efootball_username": str(r[6]),
+                    "id": int(r[5]),
+                    "name": str(r[6]),
+                    "efootball_username": str(r[7]),
                 },
                 "player2": {
-                    "id": int(r[7]),
-                    "name": str(r[8]),
-                    "efootball_username": str(r[9]),
+                    "id": int(r[8]),
+                    "name": str(r[9]),
+                    "efootball_username": str(r[10]),
                 },
             }
             for r in rows
@@ -486,16 +498,18 @@ class BotDatabase:
         self,
         matchweek: Optional[int] = None,
         status: Optional[str] = None,
+        season_id: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        teams = await self.get_teams()
+        sid = await self._resolve_season_id(season_id)
+        teams = await self.get_teams(season_id=sid)
         team_map = {int(t["id"]): t for t in teams}
         user_team_lookup: Dict[int, int] = {}
         for t in teams:
             user_team_lookup[int(t["player1"]["id"])] = int(t["id"])
             user_team_lookup[int(t["player2"]["id"])] = int(t["id"])
 
-        clauses: List[str] = []
-        params: List[Any] = []
+        clauses: List[str] = ["m.season_id = %s"]
+        params: List[Any] = [sid]
         if matchweek is not None:
             clauses.append("m.matchweek = %s")
             params.append(int(matchweek))
@@ -503,13 +517,13 @@ class BotDatabase:
             clauses.append("LOWER(m.status) = %s")
             params.append(status.strip().lower())
 
-        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        where_sql = "WHERE " + " AND ".join(clauses)
 
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 f"""
                 SELECT
-                    m.id, m.matchweek, m.home_team_id, m.away_team_id,
+                    m.id, m.season_id, m.matchweek, m.home_team_id, m.away_team_id,
                     m.home_score, m.away_score, m.status,
                     m.deadline, m.submitted_at, m.verified_at
                 FROM public.matches m
@@ -558,8 +572,8 @@ class BotDatabase:
         out: List[Dict[str, Any]] = []
         for mr in match_rows:
             mid = int(mr[0])
-            htid = int(mr[2])
-            atid = int(mr[3])
+            htid = int(mr[3])
+            atid = int(mr[4])
             ht = team_map.get(htid)
             at = team_map.get(atid)
             if not ht or not at:
@@ -567,17 +581,18 @@ class BotDatabase:
             out.append(
                 {
                     "id": mid,
-                    "matchweek": int(mr[1]),
+                    "season_id": int(mr[1]),
+                    "matchweek": int(mr[2]),
                     "home_team_id": htid,
                     "home_team_name": ht["name"],
                     "away_team_id": atid,
                     "away_team_name": at["name"],
-                    "home_score": int(mr[4]) if mr[4] is not None else None,
-                    "away_score": int(mr[5]) if mr[5] is not None else None,
-                    "status": str(mr[6]).lower(),
-                    "deadline": _iso_or_none(mr[7]),
-                    "submitted_at": _iso_or_none(mr[8]),
-                    "verified_at": _iso_or_none(mr[9]),
+                    "home_score": int(mr[5]) if mr[5] is not None else None,
+                    "away_score": int(mr[6]) if mr[6] is not None else None,
+                    "status": str(mr[7]).lower(),
+                    "deadline": _iso_or_none(mr[8]),
+                    "submitted_at": _iso_or_none(mr[9]),
+                    "verified_at": _iso_or_none(mr[10]),
                     "home_players": [ht["player1"], ht["player2"]],
                     "away_players": [at["player1"], at["player2"]],
                     "player_stats": stats_by_match.get(mid, []),
@@ -585,8 +600,9 @@ class BotDatabase:
             )
         return out
 
-    async def get_standings(self) -> List[Dict[str, Any]]:
-        teams = await self.get_teams()
+    async def get_standings(self, season_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        sid = await self._resolve_season_id(season_id)
+        teams = await self.get_teams(season_id=sid)
         if not teams:
             return []
 
@@ -595,8 +611,10 @@ class BotDatabase:
                 """
                 SELECT home_team_id, away_team_id, home_score, away_score
                 FROM public.matches
-                WHERE UPPER(status) IN ('ACCEPTED', 'AUTO_DRAWN')
-                """
+                WHERE season_id = %s
+                  AND UPPER(status) IN ('ACCEPTED', 'AUTO_DRAWN')
+                """,
+                (sid,),
             )
             rows = await cur.fetchall()
 
@@ -611,37 +629,66 @@ class BotDatabase:
         ]
         return compute_standings_from_records(teams, official)
 
-    async def get_leaderboard(self) -> List[Dict[str, Any]]:
+    async def get_leaderboard(self, season_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        sid = await self._resolve_season_id(season_id)
         async with self.pool.connection() as conn:
-            p_cur = await conn.execute(
-                """
-                SELECT id, name, efootball_username
-                FROM public.users
-                WHERE is_admin = FALSE
-                ORDER BY id ASC
-                """
-            )
-            players = await p_cur.fetchall()
-
             t_cur = await conn.execute(
-                "SELECT name, player1_id, player2_id FROM public.teams;"
+                """
+                SELECT name, player1_id, player2_id
+                FROM public.teams
+                WHERE season_id = %s
+                """,
+                (sid,),
             )
             team_rows = await t_cur.fetchall()
+
+            e_cur = await conn.execute(
+                """
+                SELECT user_id
+                FROM public.season_players
+                WHERE season_id = %s
+                """,
+                (sid,),
+            )
+            enrolled_rows = await e_cur.fetchall()
 
             s_cur = await conn.execute(
                 """
                 SELECT ms.user_id, ms.total_points, ms.goals, ms.assists
                 FROM public.match_stats ms
                 JOIN public.matches m ON m.id = ms.match_id
-                WHERE UPPER(m.status) = 'ACCEPTED'
-                """
+                WHERE m.season_id = %s
+                  AND UPPER(m.status) = 'ACCEPTED'
+                """,
+                (sid,),
             )
             stat_rows = await s_cur.fetchall()
 
-        user_team_map: Dict[int, str] = {}
-        for tname, p1_id, p2_id in team_rows:
-            user_team_map[int(p1_id)] = str(tname)
-            user_team_map[int(p2_id)] = str(tname)
+            participant_ids: Set[int] = {int(r[0]) for r in enrolled_rows}
+            user_team_map: Dict[int, str] = {}
+            for tname, p1_id, p2_id in team_rows:
+                p1, p2 = int(p1_id), int(p2_id)
+                user_team_map[p1] = str(tname)
+                user_team_map[p2] = str(tname)
+                participant_ids.add(p1)
+                participant_ids.add(p2)
+            for uid_raw, _, _, _ in stat_rows:
+                participant_ids.add(int(uid_raw))
+
+            if not participant_ids:
+                return []
+
+            p_cur = await conn.execute(
+                """
+                SELECT id, name, efootball_username
+                FROM public.users
+                WHERE is_admin = FALSE
+                  AND id = ANY(%s)
+                ORDER BY id ASC
+                """,
+                (sorted(participant_ids),),
+            )
+            players = await p_cur.fetchall()
 
         agg: Dict[int, Dict[str, Any]] = {
             int(pid): {
@@ -696,6 +743,19 @@ class BotDatabase:
 
         async with self.pool.connection() as conn:
             async with conn.transaction():
+                set_cur = await conn.execute(
+                    """
+                    SELECT key, value
+                    FROM public.system_settings
+                    WHERE key IN ('season_live', 'current_matchweek', 'current_season_id')
+                    """
+                )
+                smap = {str(k): str(v) for k, v in await set_cur.fetchall()}
+                try:
+                    current_season_id = int(smap.get("current_season_id", "1"))
+                except ValueError:
+                    current_season_id = 1
+
                 cur = await conn.execute(
                     """
                     UPDATE public.matches
@@ -703,23 +763,17 @@ class BotDatabase:
                         away_score = 0,
                         status = 'AUTO_DRAWN',
                         verified_at = NOW()
-                    WHERE UPPER(status) = 'PENDING'
+                    WHERE season_id = %s
+                      AND UPPER(status) = 'PENDING'
                       AND deadline IS NOT NULL
                       AND NOW() > deadline
                     RETURNING matchweek
-                    """
+                    """,
+                    (current_season_id,),
                 )
                 for (mw_val,) in await cur.fetchall():
                     affected_mws.add(int(mw_val))
 
-                set_cur = await conn.execute(
-                    """
-                    SELECT key, value
-                    FROM public.system_settings
-                    WHERE key IN ('season_live', 'current_matchweek')
-                    """
-                )
-                smap = {str(k): str(v) for k, v in await set_cur.fetchall()}
                 season_live = smap.get("season_live", "false").lower() in (
                     "true",
                     "1",
@@ -739,17 +793,17 @@ class BotDatabase:
                             SELECT COUNT(*),
                                    COUNT(*) FILTER (WHERE deadline IS NOT NULL AND NOW() > deadline)
                             FROM public.matches
-                            WHERE matchweek = %s
+                            WHERE season_id = %s AND matchweek = %s
                             """,
-                            (current_mw,),
+                            (current_season_id, current_mw),
                         )
                         cnt_row = await mw_cur.fetchone()
                         if not cnt_row or int(cnt_row[0]) == 0 or int(cnt_row[0]) != int(cnt_row[1]):
                             break
 
                         nxt_cur = await conn.execute(
-                            "SELECT 1 FROM public.matches WHERE matchweek = %s LIMIT 1;",
-                            (current_mw + 1,),
+                            "SELECT 1 FROM public.matches WHERE season_id = %s AND matchweek = %s LIMIT 1;",
+                            (current_season_id, current_mw + 1),
                         )
                         if (await nxt_cur.fetchone()) is None:
                             break

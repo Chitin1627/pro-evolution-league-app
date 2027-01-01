@@ -27,6 +27,12 @@ class Settings:
     APP_PUBLIC_URL: str = os.getenv("APP_PUBLIC_URL", "")
     BOT_WEBHOOK_SECRET: str = os.getenv("BOT_WEBHOOK_SECRET", "")
 
+    # Admin-Assisted Password Reset Configuration
+    APP_BASE_URL: str = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = int(
+        os.getenv("PASSWORD_RESET_TOKEN_EXPIRE_MINUTES", "30")
+    )
+
 
 settings = Settings()
 
