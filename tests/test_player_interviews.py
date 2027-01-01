@@ -606,6 +606,69 @@ class TestHaterCentralInterviewIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<VERIFIED_PLAYER_INTERVIEW_QUOTES>", brief)
         self.assertIn("Show some respect to us, bro.", brief)
 
+    async def test_pundits_interview_usage_tracking_and_payload(self) -> None:
+        from commentary_bot.features.pundits.feature import PunditsFeature, _extract_debate_payload
+
+        PunditsFeature().validate_startup()
+
+        store = MemoryStateStore()
+        saved = await store.save_interview_questions(
+            [
+                InterviewRecord(
+                    season_id=1,
+                    match_id=223,
+                    matchweek=5,
+                    question_index=1,
+                    role_slot="winner",
+                    home_team_id=4,
+                    home_team_name="NOT PAID ENOUGH",
+                    away_team_id=1,
+                    away_team_name="Galaxy11",
+                    home_score=3,
+                    away_score=1,
+                    target_app_user_id=7,
+                    target_player_name="PRIYANK",
+                    target_team_id=4,
+                    target_team_name="NOT PAID ENOUGH",
+                    target_telegram_user_id=1229964080,
+                    question_text="Back-to-back hat-tricks?",
+                    telegram_message_id=1749,
+                )
+            ]
+        )
+        iv_id = saved[0].id
+        assert iv_id is not None
+        await store.record_interview_answer(
+            iv_id,
+            reply_message_id=1752,
+            responder_telegram_user_id=1229964080,
+            responder_telegram_username="priyank_truestar",
+            audio_file_id="f2",
+            audio_mime_type="audio/ogg",
+            audio_duration_sec=29,
+            transcript_original="Hindi text",
+            transcript_english="I am a master at long balls.",
+            transcription_model="gemini-transcribe-1",
+            translation_model="gemini-3.5-flash-lite",
+        )
+
+        unused_before = await store.get_recent_answered_interviews(
+            season_id=1, limit=5, unused_by_pundits_only=True
+        )
+        self.assertEqual(len(unused_before), 1)
+
+        await store.mark_interviews_used_by_pundits([iv_id])
+        unused_after = await store.get_recent_answered_interviews(
+            season_id=1, limit=5, unused_by_pundits_only=True
+        )
+        self.assertEqual(unused_after, [])
+
+        turns, meta = _extract_debate_payload(
+            '{"headline":"Long Ball Master","subtitle":"Priyank fires back","turns":[{"speaker":"Kate","text":"Welcome back.","pause_after_ms":280,"interrupt":false}],"used_interview_ids":[4, "bad", 4]}'
+        )
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(meta["used_interview_ids"], (4,))
+
 
 if __name__ == "__main__":
     unittest.main()

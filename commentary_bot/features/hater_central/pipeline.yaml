@@ -66,9 +66,9 @@ stages:
     backoff_sec: 3.0           # Base delay before retrying transient 503 high-demand spikes
     temperature: 1.0           # High creativity for original slander names and comedic angles
     models:
-      # Testing override: use flash-lite first to save 4-hydrogen / 3.8-flash quota
-      - model: gemini-3.5-flash-lite
-        efforts: [LOW]
+      # # Testing override: use flash-lite first to save 4-hydrogen quota
+      # - model: gemini-3.5-flash-lite
+      #   efforts: [LOW]
 
       # Primary writer: API 1 (HIGH -> MEDIUM -> LOW) -> API 2 (HIGH -> MEDIUM -> LOW)
       - model: gemini-4-hydrogen

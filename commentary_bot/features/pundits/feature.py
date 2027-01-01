@@ -13,7 +13,7 @@ import yaml
 
 from commentary_bot.config import Settings
 from commentary_bot.db.snapshot import SeasonSnapshot, build_previous_season_reference
-from commentary_bot.db.state_store import StateStore
+from commentary_bot.db.state_store import InterviewRecord, StateStore
 from commentary_bot.delivery.hf_tts import (
     DEFAULT_ALLOWED_SPEAKERS,
     DEFAULT_HF_SPACE_URL,
@@ -43,7 +43,11 @@ logger = logging.getLogger(__name__)
 
 PERSONAS_PATH = Path(__file__).resolve().parent / "personas.yaml"
 
-ALL_CANONICAL_ANGLES = frozenset(CANONICAL_NEGATIVE_ANGLES) | frozenset(CANONICAL_POSITIVE_ANGLES)
+ALL_CANONICAL_ANGLES = (
+    frozenset(CANONICAL_NEGATIVE_ANGLES)
+    | frozenset(CANONICAL_POSITIVE_ANGLES)
+    | frozenset({"interview_receipts"})
+)
 STORYLINE_BUCKETS: Tuple[str, ...] = (
     BUCKET_MATCH_DRAMA,
     BUCKET_PLAYER_SPLITS,
@@ -281,11 +285,25 @@ def _format_cast_brief(
     return "\n\n".join(blocks)
 
 
+def _coerce_interview_ids(raw_ids: Any) -> Tuple[int, ...]:
+    if not isinstance(raw_ids, (list, tuple, set)):
+        return ()
+    out: List[int] = []
+    for item in raw_ids:
+        try:
+            val = int(item)
+            if val > 0 and val not in out:
+                out.append(val)
+        except (TypeError, ValueError):
+            continue
+    return tuple(out)
+
+
 def _extract_debate_payload(raw_text: str) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Parse Stage 2 Gemini JSON response.
     Supports either:
-    - Preferred object: `{"headline", "subtitle", "controversial_quote": {"speaker", "text"}, "turns": [...]}`
+    - Preferred object: `{"headline", "subtitle", "controversial_quote": {"speaker", "text"}, "turns": [...], "used_interview_ids": [...]}`
     - Legacy plain array: `[...]`
     """
     text = (raw_text or "").strip()
@@ -311,6 +329,7 @@ def _extract_debate_payload(raw_text: str) -> Tuple[List[Dict[str, Any]], Dict[s
             "headline": str(parsed.get("headline") or "").strip(),
             "subtitle": str(parsed.get("subtitle") or "").strip(),
             "controversial_quote": parsed.get("controversial_quote") if isinstance(parsed.get("controversial_quote"), dict) else {},
+            "used_interview_ids": _coerce_interview_ids(parsed.get("used_interview_ids")),
         }
         return turns, meta
     if isinstance(parsed, list):
@@ -334,6 +353,7 @@ def _build_debate_prompts(
     loaded_season_id: Optional[int] = None,
     previous_season_ref: Optional[Dict[str, Any]] = None,
     upcoming_fixtures: Sequence[Dict[str, Any]] = (),
+    interview_quotes: Sequence[Dict[str, Any]] = (),
 ) -> Tuple[str, str]:
     min_turns, max_turns = target_turns
     cast_brief = _format_cast_brief(anchor, pundits, allow_lore_target=allow_lore_target)
@@ -376,7 +396,8 @@ STRICT TTS & GROUNDING RULES:
      "controversial_quote": {{"speaker": "Roy", "text": "exact spiciest line copied verbatim from turns below"}},
      "turns": [
        {{"speaker": "Kate|Thierry|Roy|Zlatan", "text": "1-2 punchy spoken sentences", "pause_after_ms": 350, "interrupt": false}}
-     ]
+     ],
+     "used_interview_ids": [<integer interview_id(s) referenced from VERIFIED_PLAYER_INTERVIEW_QUOTES, or []>]
    }}
 2. `turns` must contain {min_turns} to {max_turns} turn objects.
 3. `speaker`: MUST be exactly one of {list(allowed_speakers)}.
@@ -423,9 +444,22 @@ STRICT TTS & GROUNDING RULES:
             f"{prev_json}"
         )
 
+    quotes_block = ""
+    if interview_quotes:
+        quotes_json = json.dumps(list(interview_quotes), ensure_ascii=False, separators=(",", ":"))
+        quotes_block = (
+            "\n\n<VERIFIED_PLAYER_INTERVIEW_QUOTES>\n"
+            "OPTIONAL POST-MATCH PRESS CONFERENCE QUOTES (only bring up on air if genuinely relevant and funny):\n"
+            "- DO NOT force quotes into the debate. Only cite a quote if it directly exposes hypocrisy or sharpens the banter on the topic.\n"
+            "- If you quote one on air, paraphrase or speak the short English quote naturally (keeping TTS rules: no hyphens, no ALL-CAPS) and include its `interview_id` in `used_interview_ids`.\n"
+            "- If no quote fits naturally, ignore all of them and return `\"used_interview_ids\": []`. NEVER invent quotes.\n"
+            f"{quotes_json}\n"
+            "</VERIFIED_PLAYER_INTERVIEW_QUOTES>"
+        )
+
     user_prompt = (
         f"PRIMARY DEBATE ANGLE:\n{lead_json}\n\n"
-        f"VERIFIED LEAGUE TOOL DOSSIER:\n{dossier_json}{preview_block}{season_mode_block}\n\n"
+        f"VERIFIED LEAGUE TOOL DOSSIER:\n{dossier_json}{quotes_block}{preview_block}{season_mode_block}\n\n"
         f"Write the JSON debate object ({min_turns}-{max_turns} turns) now."
     )
     return system_prompt, user_prompt
@@ -541,6 +575,8 @@ class PunditsFeature(BaseFeature):
         forced_format: Optional[str] = None,
         force_text: bool = False,
         tweet_card_override: Optional[bool] = None,
+        target_filter: Optional[Sequence[str]] = None,
+        forced_angle: Optional[str] = None,
     ) -> FeatureResult:
         del now_ist, forced_format, tweet_card_override
         pipeline = self.load_pipeline()
@@ -548,6 +584,7 @@ class PunditsFeature(BaseFeature):
         allowed_speakers = tuple(str(s) for s in (options.get("speakers") or DEFAULT_ALLOWED_SPEAKERS))
         tool_rounds = max(1, int(options.get("tool_rounds", 1)))
         max_calls = max(1, int(options.get("max_tool_calls_per_wave", 4)))
+        interview_quotes_limit = max(1, int(options.get("interview_quotes_limit", 8)))
         raw_target_turns = options.get("target_turns") or [14, 20]
         target_turns = (int(raw_target_turns[0]), int(raw_target_turns[1]))
 
@@ -639,12 +676,119 @@ class PunditsFeature(BaseFeature):
         else:
             lead_pool = []
 
+        loaded_season_id = snapshot.settings.get("loaded_season_id")
+        unused_interviews: List[InterviewRecord] = []
+        try:
+            unused_interviews = await state_store.get_recent_answered_interviews(
+                season_id=int(loaded_season_id) if loaded_season_id is not None else None,
+                limit=interview_quotes_limit,
+                unused_by_pundits_only=True,
+            )
+        except Exception as exc:
+            logger.warning("Failed to fetch player interviews for Pundits (%s); continuing without quotes.", exc)
+
+        target_filter_set = {
+            str(t).strip().lstrip("@").lower()
+            for t in (target_filter or ())
+            if str(t).strip()
+        }
+        if target_filter_set:
+            unused_interviews = [
+                iv
+                for iv in unused_interviews
+                if iv.target_player_name.strip().lower() in target_filter_set
+                or iv.target_team_name.strip().lower() in target_filter_set
+                or (iv.target_telegram_username or "").strip().lstrip("@").lower() in target_filter_set
+            ]
+            filtered_pool = [
+                ld
+                for ld in lead_pool
+                if any(
+                    tok in f"{ld.get('target_id', '')} {ld.get('summary', '')}".lower()
+                    for tok in target_filter_set
+                )
+            ]
+            if filtered_pool:
+                lead_pool = filtered_pool
+
+        if unused_interviews and (forced_angle == "interview_receipts" or "interview_receipts" not in excluded_angles_norm):
+            chosen_iv = next(
+                (
+                    iv
+                    for iv in unused_interviews
+                    if (iv.transcript_english or "").strip()
+                    and not _is_target_excluded(
+                        f"player:{iv.target_player_name}",
+                        excluded_prefixed,
+                        excluded_team_names,
+                    )
+                ),
+                None,
+            )
+            if chosen_iv is None:
+                chosen_iv = next(
+                    (iv for iv in unused_interviews if (iv.transcript_english or "").strip()),
+                    None,
+                )
+            if chosen_iv is not None:
+                quote_snippet = (chosen_iv.transcript_english or "").strip()[:240]
+                receipt_lead = {
+                    "type": "interview_receipts",
+                    "bucket": BUCKET_MATCH_DRAMA,
+                    "polarity": "negative",
+                    "severity": 100.0 if forced_angle == "interview_receipts" else 70.0,
+                    "target_id": f"player:{chosen_iv.target_player_name}",
+                    "headline": f"{chosen_iv.target_player_name} Presser Fallout",
+                    "summary": (
+                        f"{chosen_iv.target_player_name} ({chosen_iv.target_team_name}) gave a post-match quote "
+                        f"after MW{chosen_iv.matchweek} ({chosen_iv.home_team_name} {chosen_iv.home_score}-"
+                        f"{chosen_iv.away_score} {chosen_iv.away_team_name}): \"{quote_snippet}\""
+                    ),
+                }
+                if forced_angle == "interview_receipts":
+                    lead_pool = [receipt_lead]
+                else:
+                    lead_pool = [*lead_pool, receipt_lead]
+
         chosen_lead = _pick_lead_from_buckets(lead_pool) or {
             "type": "season_overview",
             "target_id": f"season:{snapshot.season_key}",
             "headline": f"Matchweek {snapshot.current_matchweek} Title Race",
             "summary": "Review the latest standings, form trends, and standout duos.",
         }
+
+        lead_text_low = f"{chosen_lead.get('target_id', '')} {chosen_lead.get('summary', '')}".lower()
+        relevant_interviews = [
+            iv
+            for iv in unused_interviews
+            if iv.id is not None
+            and (iv.transcript_english or "").strip()
+            and (
+                forced_angle == "interview_receipts"
+                or iv.target_player_name.lower() in lead_text_low
+                or iv.target_team_name.lower() in lead_text_low
+            )
+        ]
+        scored_interviews = sorted(
+            relevant_interviews,
+            key=lambda iv: iv.answered_at or iv.asked_at,
+            reverse=True,
+        )[:interview_quotes_limit]
+        interview_quote_payloads: List[Dict[str, Any]] = [
+            {
+                "interview_id": int(iv.id),
+                "player": iv.target_player_name,
+                "team": iv.target_team_name,
+                "mw": iv.matchweek,
+                "scoreline": f"{iv.home_team_name} {iv.home_score}-{iv.away_score} {iv.away_team_name}",
+                "role_slot": iv.role_slot,
+                "question": iv.question_text[:180],
+                "english_quote": (iv.transcript_english or "").strip()[:320],
+            }
+            for iv in scored_interviews
+            if iv.id is not None
+        ]
+        offered_interview_ids = {int(q["interview_id"]) for q in interview_quote_payloads}
 
         dossier, tools_used = await self._gather_tool_dossier(
             chosen_lead=chosen_lead,
@@ -661,7 +805,6 @@ class PunditsFeature(BaseFeature):
         allow_lore_target = random.choice(pundits)["name"] if (pundits and random.random() < lore_prob) else None
 
         is_off_season = not snapshot.season_live
-        loaded_season_id = snapshot.settings.get("loaded_season_id")
         previous_season_ref = build_previous_season_reference(snapshot)
 
         sys_prompt, user_prompt = _build_debate_prompts(
@@ -679,6 +822,7 @@ class PunditsFeature(BaseFeature):
             loaded_season_id=loaded_season_id,
             previous_season_ref=previous_season_ref,
             upcoming_fixtures=upcoming_fixtures,
+            interview_quotes=interview_quote_payloads,
         )
         text_res = await llm_runner.call_text_with_meta(
             user_prompt,
@@ -760,6 +904,9 @@ class PunditsFeature(BaseFeature):
             allowed=ALL_CANONICAL_ANGLES,
             fallback=str(chosen_lead.get("type") or "studio_debate").strip().lower() or "studio_debate",
         )
+        valid_used_interview_ids = tuple(
+            i for i in (debate_meta.get("used_interview_ids") or ()) if i in offered_interview_ids
+        )
         return FeatureResult(
             text="" if audio_bytes is not None else f"{caption}\n\n{readable_script}",
             focal_targets=primary_targets,
@@ -770,6 +917,7 @@ class PunditsFeature(BaseFeature):
             tools_used=tools_used,
             writer_model=text_res.writer_model_label,
             matchweek=snapshot.current_matchweek,
+            used_interview_ids=valid_used_interview_ids,
             image_bytes=poster_bytes,
             audio_bytes=audio_bytes,
             audio_filename=audio_filename,

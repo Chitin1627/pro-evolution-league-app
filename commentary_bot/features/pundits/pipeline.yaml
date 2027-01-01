@@ -24,6 +24,7 @@ options:
   tool_rounds: 1                                  # Tool waves to gather verified match/player/team drama
   max_tool_calls_per_wave: 4                      # Max parallel tool calls per wave
   target_turns: [14, 20]                          # Spoken turns per studio debate (~1.5-2.5 min MP3)
+  interview_quotes_limit: 8                       # Max recent English player interview quotes checked for relevance
   tts:
     provider: huggingface                         # External HF Space TTS (replaces Gemini TTS)
     space_url: "https://proudsoda-pundit-voice-studio.hf.space"

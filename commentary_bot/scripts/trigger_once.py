@@ -86,7 +86,7 @@ async def _run(
             "force_text": force_text,
             "tweet_card_override": settings.tweet_card_image_override,
         }
-        if feature.name == "hater_central":
+        if feature.name in ("hater_central", "pundits"):
             if target_filter:
                 gen_kwargs["target_filter"] = [
                     t.strip() for t in target_filter.split(",") if t.strip()
@@ -168,8 +168,11 @@ async def _run(
                 telegram_message_id=msg_id,
             )
         )
-        if send and feature.name == "hater_central" and result.used_interview_ids:
-            await state_store.mark_interviews_used_by_hater_central(result.used_interview_ids)
+        if send and result.used_interview_ids:
+            if feature.name == "hater_central":
+                await state_store.mark_interviews_used_by_hater_central(result.used_interview_ids)
+            elif feature.name == "pundits":
+                await state_store.mark_interviews_used_by_pundits(result.used_interview_ids)
 
 
 def main() -> None:

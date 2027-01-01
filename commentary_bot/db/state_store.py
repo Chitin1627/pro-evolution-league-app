@@ -112,11 +112,14 @@ CREATE TABLE IF NOT EXISTS player_interviews (
     asked_at                    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     answered_at                 TIMESTAMPTZ,
     hater_central_used_at       TIMESTAMPTZ,
+    pundits_used_at             TIMESTAMPTZ,
     UNIQUE (season_id, match_id, question_index)
 );
 
 ALTER TABLE player_interviews
     ADD COLUMN IF NOT EXISTS hater_central_used_at TIMESTAMPTZ;
+ALTER TABLE player_interviews
+    ADD COLUMN IF NOT EXISTS pundits_used_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_player_interviews_msg
     ON player_interviews (telegram_message_id)
@@ -197,6 +200,7 @@ class InterviewRecord:
     asked_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     answered_at: Optional[datetime] = None
     hater_central_used_at: Optional[datetime] = None
+    pundits_used_at: Optional[datetime] = None
     id: Optional[int] = None
 
 
@@ -302,6 +306,7 @@ class StateStore(Protocol):
         season_id: Optional[int] = None,
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
+        unused_by_pundits_only: bool = False,
     ) -> List[InterviewRecord]:
         """Return recently answered interviews (newest first)."""
         ...
@@ -311,6 +316,13 @@ class StateStore(Protocol):
         interview_ids: Sequence[int],
     ) -> None:
         """Mark the given interview row IDs as roasted by Hater Central."""
+        ...
+
+    async def mark_interviews_used_by_pundits(
+        self,
+        interview_ids: Sequence[int],
+    ) -> None:
+        """Mark the given interview row IDs as referenced by Pundits."""
         ...
 
 
@@ -522,12 +534,15 @@ class MemoryStateStore:
         season_id: Optional[int] = None,
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
+        unused_by_pundits_only: bool = False,
     ) -> List[InterviewRecord]:
         items = [r for r in self._interviews if r.status == "answered"]
         if season_id is not None:
             items = [r for r in items if r.season_id == int(season_id)]
         if unused_by_hater_central_only:
             items = [r for r in items if r.hater_central_used_at is None]
+        if unused_by_pundits_only:
+            items = [r for r in items if r.pundits_used_at is None]
         items.sort(
             key=lambda r: (r.answered_at or r.asked_at, r.id or 0),
             reverse=True,
@@ -545,6 +560,18 @@ class MemoryStateStore:
         for idx, rec in enumerate(self._interviews):
             if rec.id in id_set and rec.hater_central_used_at is None:
                 self._interviews[idx] = replace(rec, hater_central_used_at=now)
+
+    async def mark_interviews_used_by_pundits(
+        self,
+        interview_ids: Sequence[int],
+    ) -> None:
+        id_set = {int(i) for i in interview_ids if i is not None}
+        if not id_set:
+            return
+        now = datetime.now(timezone.utc)
+        for idx, rec in enumerate(self._interviews):
+            if rec.id in id_set and rec.pundits_used_at is None:
+                self._interviews[idx] = replace(rec, pundits_used_at=now)
 
 
 class PostgresStateStore:
@@ -877,6 +904,7 @@ class PostgresStateStore:
             asked_at,
             answered_at,
             hater_central_used_at,
+            pundits_used_at,
         ) = row
 
         parsed_ctx: Dict[str, Any] = {}
@@ -936,6 +964,9 @@ class PostgresStateStore:
             hater_central_used_at=(
                 hater_central_used_at if isinstance(hater_central_used_at, datetime) else None
             ),
+            pundits_used_at=(
+                pundits_used_at if isinstance(pundits_used_at, datetime) else None
+            ),
         )
 
     _INTERVIEW_SELECT_COLS = """
@@ -949,7 +980,7 @@ class PostgresStateStore:
         responder_telegram_username, audio_file_id, audio_mime_type,
         audio_duration_sec, transcript_original, transcript_english,
         transcription_model, translation_model, asked_at, answered_at,
-        hater_central_used_at
+        hater_central_used_at, pundits_used_at
     """
 
     async def has_interviews_for_match(self, season_id: int, match_id: int) -> bool:
@@ -1127,6 +1158,7 @@ class PostgresStateStore:
         season_id: Optional[int] = None,
         limit: int = 10,
         unused_by_hater_central_only: bool = False,
+        unused_by_pundits_only: bool = False,
     ) -> List[InterviewRecord]:
         await self.ensure_schema()
         safe_limit = max(1, int(limit))
@@ -1139,6 +1171,8 @@ class PostgresStateStore:
                 params.append(int(season_id))
             if unused_by_hater_central_only:
                 clauses.append("hater_central_used_at IS NULL")
+            if unused_by_pundits_only:
+                clauses.append("pundits_used_at IS NULL")
             params.append(safe_limit)
             where_sql = " AND ".join(clauses)
             async with conn.cursor() as cur:
@@ -1179,6 +1213,29 @@ class PostgresStateStore:
             await conn.commit()
 
         await self._run_with_retries("mark_interviews_used_by_hater_central", _update)
+
+    async def mark_interviews_used_by_pundits(
+        self,
+        interview_ids: Sequence[int],
+    ) -> None:
+        clean_ids = sorted({int(i) for i in interview_ids if i is not None})
+        if not clean_ids:
+            return
+        await self.ensure_schema()
+
+        async def _update(conn: psycopg.AsyncConnection[Any]) -> None:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    UPDATE player_interviews
+                    SET pundits_used_at = COALESCE(pundits_used_at, NOW())
+                    WHERE id = ANY(%s)
+                    """,
+                    (clean_ids,),
+                )
+            await conn.commit()
+
+        await self._run_with_retries("mark_interviews_used_by_pundits", _update)
 
 
 def build_state_store(state_database_url: str) -> StateStore:
